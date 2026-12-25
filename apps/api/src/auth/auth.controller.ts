@@ -1,0 +1,51 @@
+import { Body, Controller, Post, Req } from '@nestjs/common';
+import {
+  ForgotPasswordDto,
+  LoginDto,
+  RefreshTokenDto,
+  RegisterDto,
+  ResetPasswordDto,
+} from './auth.dto';
+import { AuthService } from './auth.service';
+import { RequestWithUser } from './jwt-auth.guard';
+import { Public } from './roles.decorator';
+
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly authService: AuthService) {}
+
+  @Public()
+  @Post('register')
+  register(@Body() dto: RegisterDto, @Req() req: RequestWithUser) {
+    return this.authService.register(dto, req.ip);
+  }
+
+  @Public()
+  @Post('login')
+  login(@Body() dto: LoginDto, @Req() req: RequestWithUser) {
+    return this.authService.login(dto, req.ip);
+  }
+
+  @Public()
+  @Post('refresh')
+  refresh(@Body() dto: RefreshTokenDto, @Req() req: RequestWithUser) {
+    return this.authService.refresh(dto, req.ip);
+  }
+
+  @Post('logout')
+  logout(@Req() req: RequestWithUser) {
+    return this.authService.logout(req.user!, req.ip);
+  }
+
+  @Public()
+  @Post('forgot-password')
+  forgotPassword(@Body() dto: ForgotPasswordDto, @Req() req: RequestWithUser) {
+    return this.authService.forgotPassword(dto, req.ip);
+  }
+
+  @Public()
+  @Post('reset-password')
+  resetPassword(@Body() dto: ResetPasswordDto, @Req() req: RequestWithUser) {
+    return this.authService.resetPassword(dto, req.ip);
+  }
+}

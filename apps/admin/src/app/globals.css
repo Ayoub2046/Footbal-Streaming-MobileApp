@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --bg-primary: #080B18;
+  --bg-secondary: #11162A;
+  --bg-card: #171D35;
+  --bg-elevated: #1F2747;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-accent: rgba(124, 58, 237, 0.45);
+  --purple: #7C3AED;
+  --purple-light: #9F67FF;
+  --blue: #2563EB;
+  --pink: #C026D3;
+  --success: #22C55E;
+  --live: #EF4444;
+  --warning: #F59E0B;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #080B18;
+    color: #FFFFFF;
+    color-scheme: dark;
+  }
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080B18;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(124, 58, 237, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(124, 58, 237, 0.65);
+}
+
+.som-gradient-btn {
+  background: linear-gradient(135deg, #7C3AED 0%, #6D28D9 48%, #2563EB 100%);
+}
+
+.som-gradient-btn:hover {
+  background: linear-gradient(135deg, #8B5CF6 0%, #7C3AED 48%, #3B82F6 100%);
+}
+
+.som-card {
+  background: #171D35;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.som-panel {
+  background: #11162A;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
