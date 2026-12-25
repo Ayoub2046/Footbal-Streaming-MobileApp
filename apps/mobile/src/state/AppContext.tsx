@@ -72,6 +72,7 @@ export interface AuthActionResult {
   ok: boolean;
   error?: string;
   requiresPhoneVerification?: boolean;
+  requiresEmailConfirmation?: boolean;
   phoneNumber?: string;
   maskedPhone?: string;
   testModeOtpCode?: string;
@@ -503,9 +504,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const res = await apiClient.register(cleanName, cleanEmail, cleanPhone, password);
         setUser((prev) => mapBackendUserToProfile(res.user, prev));
         setBackendConnected(true);
+        if (!res.requiresPhoneVerification && res.accessToken) {
+          setIsAuthenticated(true);
+        }
         return {
           ok: true,
-          requiresPhoneVerification: res.requiresPhoneVerification,
+          requiresPhoneVerification:
+            res.smsDeliveryStatus === 'supabase_direct' ? false : res.requiresPhoneVerification,
+          requiresEmailConfirmation:
+            res.smsDeliveryStatus === 'supabase_direct' && !res.accessToken,
           phoneNumber: res.phoneNumber,
           maskedPhone: res.maskedPhone,
           testModeOtpCode: res.testModeOtpCode,

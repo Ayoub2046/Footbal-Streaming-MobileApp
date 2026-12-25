@@ -36,8 +36,9 @@ export default function RegisterScreen() {
       setErrorMsg('Please enter your full name.');
       return;
     }
-    if (!email.trim() || !email.includes('@')) {
-      setErrorMsg('Please enter a valid email address.');
+    const cleanEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(cleanEmail)) {
+      setErrorMsg('Please enter a valid email address (e.g. ayoubadamupdy@gmail.com).');
       return;
     }
     const cleanPhone = phoneNumber.trim();
@@ -60,10 +61,20 @@ export default function RegisterScreen() {
 
     setErrorMsg('');
     setLoading(true);
-    const result = await register(fullName, email, cleanPhone, password);
+    const result = await register(fullName, cleanEmail, cleanPhone, password);
     setLoading(false);
     if (!result.ok) {
       setErrorMsg(result.error ?? 'Registration failed.');
+      return;
+    }
+    if (result.requiresEmailConfirmation) {
+      setErrorMsg(
+        'Account created in Supabase! Check your email inbox to confirm, then tap Sign In below.'
+      );
+      return;
+    }
+    if (result.requiresPhoneVerification === false) {
+      router.replace('/(tabs)');
       return;
     }
     router.push({
@@ -71,7 +82,7 @@ export default function RegisterScreen() {
       params: {
         phoneNumber: result.phoneNumber ?? cleanPhone,
         maskedPhone: result.maskedPhone ?? cleanPhone,
-        email,
+        email: cleanEmail,
         flow: 'register',
         password,
         ...(__DEV__ && result.testModeOtpCode ? { devOtp: result.testModeOtpCode } : {}),

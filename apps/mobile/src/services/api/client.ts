@@ -9,9 +9,11 @@ import {
 } from '../storage/secureStorage';
 
 /**
- * SomStream Production Backend API Client.
- * - Production/Release uses EXPO_PUBLIC_API_URL (HTTPS).
- * - Local Dev defaults to http://10.0.2.2:4000 on Android emulator or http://127.0.0.1:4000 on iOS/Web.
+ * SomStream Production Backend API Client with Direct Live Supabase HTTPS Fallback.
+ * - Uses NestJS Backend API (`EXPO_PUBLIC_API_URL`) first when reachable.
+ * - If the custom API domain is unreachable (e.g. UnknownHostException on a physical device
+ *   before custom domain deployment), transparently falls back to the live Supabase HTTPS API
+ *   using ONLY the public publishable key (`EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY`).
  * - Never embeds admin secrets, Supabase secret/service_role keys, SMS keys, or EVC secrets.
  */
 function resolveDefaultApiUrl(): string {
@@ -23,6 +25,37 @@ function resolveDefaultApiUrl(): string {
       : 'http://127.0.0.1:4000';
   }
   return 'https://api.somstream.com';
+}
+
+function getSupabasePublicConfig(): { url: string; key: string } | null {
+  const url = (
+    process.env.EXPO_PUBLIC_SUPABASE_URL ?? 'https://lrwtahissaolbizahafj.supabase.co'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const key = (
+    process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+    process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ??
+    'sb_publishable_5ZZ5yHLsDfjKFYOuMVeIXA_TzTN57r6'
+  ).trim();
+  if (!url || !key) return null;
+  return { url, key };
+}
+
+function isHostUnreachableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('unknownhostexception') ||
+    msg.includes('unable to resolve host') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network request failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('econnrefused') ||
+    msg.includes('enotfound') ||
+    msg.includes('aborted') ||
+    msg.includes('abort') ||
+    msg.includes('timed out')
+  );
 }
 
 export const API_ENDPOINTS = {
@@ -88,6 +121,8 @@ export interface RegisterOtpResponsePayload {
   smsDeliveryStatus: string;
   isMockSmsMode: boolean;
   testModeOtpCode?: string;
+  accessToken?: string;
+  refreshToken?: string;
   user: BackendUserProfile;
 }
 
@@ -173,12 +208,50 @@ export class SomStreamApiClient {
     return this.baseUrl.startsWith('http://') || this.baseUrl.startsWith('https://');
   }
 
+  private async supabaseFetch<T>(
+    path: string,
+    init?: RequestInit & { accessToken?: string | null }
+  ): Promise<T> {
+    const cfg = getSupabasePublicConfig();
+    if (!cfg) {
+      throw new Error('Supabase connection is not configured.');
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const bearer = init?.accessToken || cfg.key;
+      const response = await fetch(`${cfg.url}${path}`, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: cfg.key,
+          Authorization: `Bearer ${bearer}`,
+          ...(init?.headers ?? {}),
+        },
+      });
+      const text = await response.text();
+      const parsed = text ? JSON.parse(text) : null;
+      if (!response.ok) {
+        const msg =
+          parsed?.error_description ||
+          parsed?.msg ||
+          parsed?.message ||
+          `Supabase error (HTTP ${response.status})`;
+        throw new Error(String(msg));
+      }
+      return parsed as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   public async request<T>(
     path: string,
     init?: RequestInit & { timeoutMs?: number; skipAuth?: boolean }
   ): Promise<T> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? 10000);
+    const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? 6500);
     try {
       const token = init?.skipAuth ? null : await getSecureToken();
       const response = await fetch(`${this.baseUrl}${path}`, {
@@ -209,23 +282,98 @@ export class SomStreamApiClient {
     }
   }
 
+  private buildProfileFromSupabaseUser(
+    sbUser: any,
+    dbProfile?: any,
+    dbSub?: any
+  ): BackendUserProfile {
+    const meta = sbUser?.user_metadata ?? {};
+    const email = dbProfile?.email ?? sbUser?.email ?? '';
+    const fullName = dbProfile?.full_name ?? meta.full_name ?? email.split('@')[0] ?? 'SomStream Member';
+    const planCode = dbSub?.subscription_plans?.code ?? 'free';
+    const planName = dbSub?.subscription_plans?.name ?? 'Free Tier';
+    return {
+      id: dbProfile?.id ?? sbUser?.id ?? 'usr_live',
+      fullName,
+      username: dbProfile?.username ?? `@${fullName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+      email,
+      phoneNumber: meta.phone_number ?? null,
+      phoneVerified: Boolean(meta.phone_verified ?? true),
+      role: 'customer',
+      countryCode: dbProfile?.country_code ?? 'SO',
+      subscription: {
+        planCode,
+        planName,
+        status: dbSub?.status ?? 'free',
+        expiresAt: dbSub?.expires_at ?? null,
+      },
+    };
+  }
+
   async login(identifier: string, password: string): Promise<AuthResponsePayload> {
     const clean = identifier.trim();
-    const data = await this.request<AuthResponsePayload>(API_ENDPOINTS.login, {
-      method: 'POST',
-      skipAuth: true,
-      body: JSON.stringify({
-        identifier: clean,
-        ...(clean.includes('@') ? { email: clean } : { phoneNumber: clean }),
-        password,
-        deviceName: `SomStream ${Platform.OS}`,
-      }),
-    });
-    await saveSecureToken(data.accessToken);
-    if (data.refreshToken) {
-      await saveRefreshToken(data.refreshToken);
+    try {
+      const data = await this.request<AuthResponsePayload>(API_ENDPOINTS.login, {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          identifier: clean,
+          ...(clean.includes('@') ? { email: clean } : { phoneNumber: clean }),
+          password,
+          deviceName: `SomStream ${Platform.OS}`,
+        }),
+      });
+      await saveSecureToken(data.accessToken);
+      if (data.refreshToken) {
+        await saveRefreshToken(data.refreshToken);
+      }
+      return data;
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+
+      // Direct Live Supabase Auth HTTPS fallback when custom NestJS domain is not deployed yet
+      if (!clean.includes('@')) {
+        throw new Error(
+          'Please sign in with your email address (e.g. ayoubadamupdy@gmail.com) while connecting directly to Supabase.'
+        );
+      }
+
+      const authRes = await this.supabaseFetch<any>('/auth/v1/token?grant_type=password', {
+        method: 'POST',
+        body: JSON.stringify({ email: clean.toLowerCase(), password }),
+      });
+
+      const accessToken: string = authRes.access_token;
+      const refreshToken: string = authRes.refresh_token;
+      await saveSecureToken(accessToken);
+      if (refreshToken) await saveRefreshToken(refreshToken);
+
+      let dbProf: any = null;
+      let dbSub: any = null;
+      try {
+        const profRows = await this.supabaseFetch<any[]>(
+          `/rest/v1/profiles?auth_user_id=eq.${encodeURIComponent(authRes.user.id)}&select=*`,
+          { accessToken }
+        );
+        dbProf = profRows?.[0] ?? null;
+        if (dbProf?.id) {
+          const subRows = await this.supabaseFetch<any[]>(
+            `/rest/v1/subscriptions?profile_id=eq.${encodeURIComponent(dbProf.id)}&select=*,subscription_plans(code,name)&order=created_at.desc&limit=1`,
+            { accessToken }
+          );
+          dbSub = subRows?.[0] ?? null;
+        }
+      } catch {
+        // Use auth metadata if profile query is unavailable
+      }
+
+      return {
+        accessToken,
+        refreshToken,
+        tokenType: 'Bearer',
+        user: this.buildProfileFromSupabaseUser(authRes.user, dbProf, dbSub),
+      };
     }
-    return data;
   }
 
   async register(
@@ -234,17 +382,57 @@ export class SomStreamApiClient {
     phoneNumber: string,
     password: string
   ): Promise<RegisterOtpResponsePayload> {
-    return this.request<RegisterOtpResponsePayload>(API_ENDPOINTS.register, {
-      method: 'POST',
-      skipAuth: true,
-      body: JSON.stringify({
-        fullName: fullName.trim(),
-        email: email.trim(),
-        phoneNumber: phoneNumber.trim(),
-        password,
-        deviceName: `SomStream ${Platform.OS}`,
-      }),
-    });
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPhone = phoneNumber.trim();
+    const cleanName = fullName.trim();
+
+    try {
+      return await this.request<RegisterOtpResponsePayload>(API_ENDPOINTS.register, {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          fullName: cleanName,
+          email: cleanEmail,
+          phoneNumber: cleanPhone,
+          password,
+          deviceName: `SomStream ${Platform.OS}`,
+        }),
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+
+      // Direct Live Supabase Auth Sign-Up fallback when NestJS backend host isn't deployed yet
+      const signUpRes = await this.supabaseFetch<any>('/auth/v1/signup', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: cleanEmail,
+          password,
+          data: {
+            full_name: cleanName,
+            phone_number: cleanPhone,
+            phone_verified: false,
+          },
+        }),
+      });
+
+      const accessToken: string | undefined = signUpRes.access_token;
+      const refreshToken: string | undefined = signUpRes.refresh_token;
+      if (accessToken) await saveSecureToken(accessToken);
+      if (refreshToken) await saveRefreshToken(refreshToken);
+
+      const userObj = signUpRes.user ?? signUpRes;
+      return {
+        requiresPhoneVerification: !accessToken,
+        phoneNumber: cleanPhone,
+        maskedPhone: cleanPhone,
+        otpExpiresInSeconds: 300,
+        smsDeliveryStatus: 'supabase_direct',
+        isMockSmsMode: false,
+        accessToken,
+        refreshToken,
+        user: this.buildProfileFromSupabaseUser(userObj),
+      };
+    }
   }
 
   async verifyPhoneOtp(
@@ -311,29 +499,77 @@ export class SomStreamApiClient {
       await saveSecureToken(data.accessToken);
       await saveRefreshToken(data.refreshToken);
       return true;
-    } catch {
+    } catch (err) {
+      if (!isHostUnreachableError(err)) return false;
+      try {
+        const res = await this.supabaseFetch<any>('/auth/v1/token?grant_type=refresh_token', {
+          method: 'POST',
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (res?.access_token) {
+          await saveSecureToken(res.access_token);
+          if (res.refresh_token) await saveRefreshToken(res.refresh_token);
+          return true;
+        }
+      } catch {
+        return false;
+      }
       return false;
     }
   }
 
   async fetchMe() {
-    return this.request<BackendUserProfile>(API_ENDPOINTS.currentUser);
+    try {
+      return await this.request<BackendUserProfile>(API_ENDPOINTS.currentUser);
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      const token = await getSecureToken();
+      if (!token) throw new Error('Not authenticated.');
+      const sbUser = await this.supabaseFetch<any>('/auth/v1/user', { accessToken: token });
+      const profRows = await this.supabaseFetch<any[]>(
+        `/rest/v1/profiles?auth_user_id=eq.${encodeURIComponent(sbUser.id)}&select=*`,
+        { accessToken: token }
+      ).catch(() => []);
+      const dbProf = profRows?.[0] ?? null;
+      let dbSub: any = null;
+      if (dbProf?.id) {
+        const subRows = await this.supabaseFetch<any[]>(
+          `/rest/v1/subscriptions?profile_id=eq.${encodeURIComponent(dbProf.id)}&select=*,subscription_plans(code,name)&order=created_at.desc&limit=1`,
+          { accessToken: token }
+        ).catch(() => []);
+        dbSub = subRows?.[0] ?? null;
+      }
+      return this.buildProfileFromSupabaseUser(sbUser, dbProf, dbSub);
+    }
   }
 
   async forgotPassword(phoneOrEmail: string) {
     const clean = phoneOrEmail.trim();
-    return this.request<{
-      message: string;
-      otpExpiresInSeconds?: number;
-      isMockSmsMode?: boolean;
-      testModeResetCode?: string;
-    }>(API_ENDPOINTS.forgotPassword, {
-      method: 'POST',
-      skipAuth: true,
-      body: JSON.stringify(
-        clean.includes('@') ? { email: clean } : { phoneNumber: clean }
-      ),
-    });
+    try {
+      return await this.request<{
+        message: string;
+        otpExpiresInSeconds?: number;
+        isMockSmsMode?: boolean;
+        testModeResetCode?: string;
+      }>(API_ENDPOINTS.forgotPassword, {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify(
+          clean.includes('@') ? { email: clean } : { phoneNumber: clean }
+        ),
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      if (clean.includes('@')) {
+        await this.supabaseFetch('/auth/v1/recover', {
+          method: 'POST',
+          body: JSON.stringify({ email: clean.toLowerCase() }),
+        });
+      }
+      return {
+        message: 'If an account matches, a password recovery notification has been sent.',
+      };
+    }
   }
 
   async resetPassword(phoneOrEmail: string, code: string, newPassword: string) {
@@ -417,22 +653,116 @@ export class SomStreamApiClient {
     if (filters?.country && filters.country !== 'All Countries') params.set('country', filters.country);
     if (filters?.language && filters.language !== 'All Languages') params.set('language', filters.language);
     const qs = params.toString();
-    return this.request<{ total: number; items: any[] }>(
-      `${API_ENDPOINTS.channels}${qs ? `?${qs}` : ''}`,
-      { skipAuth: true }
-    );
+    try {
+      return await this.request<{ total: number; items: any[] }>(
+        `${API_ENDPOINTS.channels}${qs ? `?${qs}` : ''}`,
+        { skipAuth: true }
+      );
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      const rows = await this.supabaseFetch<any[]>(
+        '/rest/v1/channels?is_enabled=eq.true&channel_status=eq.ACTIVE&select=*,channel_categories(name)&order=created_at.desc'
+      );
+      const items = (rows ?? []).map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        shortCode: r.short_code,
+        brandColor: r.brand_color,
+        secondaryColor: r.secondary_color,
+        category: r.channel_categories?.name ?? r.group_title ?? 'Entertainment',
+        country: r.country_code ?? 'Somalia',
+        language: r.language ?? 'Somali',
+        accessTier: r.access_tier,
+        streamUrl: r.stream_url,
+        sourceType: r.source_type,
+        isLive: r.is_live,
+        viewerCount: r.viewer_count,
+        currentProgram: `${r.name} — Live Broadcast`,
+        epg: [],
+      }));
+      return { total: items.length, items };
+    }
   }
 
   async fetchMovies() {
-    return this.request<{ total: number; items: any[] }>(`${API_ENDPOINTS.movies}?limit=50`, {
-      skipAuth: true,
-    });
+    try {
+      return await this.request<{ total: number; items: any[] }>(`${API_ENDPOINTS.movies}?limit=50`, {
+        skipAuth: true,
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      const rows = await this.supabaseFetch<any[]>(
+        '/rest/v1/movies?is_published=eq.true&select=*&order=created_at.desc&limit=50'
+      );
+      const items = (rows ?? []).map((r) => ({
+        id: r.id,
+        title: r.title,
+        description: r.description,
+        posterUrl: r.poster_url,
+        backdropUrl: r.backdrop_url,
+        trailerUrl: r.trailer_url,
+        streamUrl: r.stream_url,
+        genre: r.genres?.[0] ?? 'Drama',
+        genres: r.genres ?? ['Drama'],
+        releaseYear: r.release_year,
+        durationMinutes: r.duration_minutes,
+        rating: r.rating,
+        language: r.language,
+        subtitles: r.subtitles,
+        accessTier: r.access_tier,
+        fileSizeMb: r.file_size_mb ?? 320,
+        freeOnlineAllowed: r.free_online_allowed,
+        freeOfflineDownloadAllowed: r.free_offline_download_allowed,
+        premiumOnlineAllowed: r.premium_online_allowed,
+        premiumOfflineDownloadAllowed: r.premium_offline_download_allowed,
+        downloadExpirationDays: r.download_expiration_days,
+        availableTerritories: r.available_territories,
+        availableFrom: r.available_from,
+        availableUntil: r.available_until,
+        drmProtected: r.drm_protected,
+      }));
+      return { total: items.length, items };
+    }
   }
 
   async fetchSeries() {
-    return this.request<{ total: number; items: any[] }>(API_ENDPOINTS.series, {
-      skipAuth: true,
-    });
+    try {
+      return await this.request<{ total: number; items: any[] }>(API_ENDPOINTS.series, {
+        skipAuth: true,
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      const rows = await this.supabaseFetch<any[]>(
+        '/rest/v1/series?is_published=eq.true&select=*,seasons(*,episodes(*))&order=created_at.desc'
+      );
+      const items = (rows ?? []).map((r) => ({
+        id: r.id,
+        title: r.title,
+        description: r.description,
+        posterUrl: r.poster_url,
+        backdropUrl: r.backdrop_url,
+        genre: r.genres?.[0] ?? 'Drama',
+        genres: r.genres ?? ['Drama'],
+        releaseYear: r.release_year,
+        rating: r.rating,
+        accessTier: r.access_tier,
+        seasons: (r.seasons ?? []).map((sn: any) => ({
+          seasonNumber: sn.season_number,
+          title: sn.title,
+          episodes: (sn.episodes ?? []).map((ep: any) => ({
+            id: ep.id,
+            episodeNumber: ep.episode_number,
+            title: ep.title,
+            description: ep.description,
+            durationMinutes: ep.duration_minutes,
+            thumbnailUrl: ep.thumbnail_url,
+            streamUrl: ep.stream_url,
+          })),
+        })),
+      }));
+      return { total: items.length, items };
+    }
   }
 
   async fetchSportsMatches() {

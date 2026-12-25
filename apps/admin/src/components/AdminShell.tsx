@@ -82,8 +82,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [showNotifs, setShowNotifs] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
-  const [loginEmail, setLoginEmail] = useState('admin@somstream.demo');
-  const [loginPassword, setLoginPassword] = useState('••••••••••••');
+  const [loginEmail, setLoginEmail] = useState('ayoubadamupdy@gmail.com');
+  const [loginPassword, setLoginPassword] = useState('12345678');
 
   const activeJobsCount = uploadJobs.filter(
     (j) =>

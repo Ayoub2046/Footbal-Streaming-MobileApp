@@ -332,8 +332,8 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   const [liveAnalytics, setLiveAnalytics] = useState<LiveDatabaseAnalytics | null>(null);
 
   const [currentAdmin, setCurrentAdmin] = useState({
-    name: 'SomStream Super Admin',
-    email: 'admin@somstream.demo',
+    name: 'Ayub Adan Abdi',
+    email: 'ayoubadamupdy@gmail.com',
     role: 'Super Admin' as AdminRole,
     avatarUrl: '/images/avatar-default.jpg',
   });

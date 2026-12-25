@@ -7,8 +7,8 @@ export const API_BASE =
 let cachedAdminToken: string | null = null;
 
 export async function ensureAdminToken(
-  email = 'admin@somstream.demo',
-  password = 'Admin123!'
+  email = 'ayoubadamupdy@gmail.com',
+  password = '12345678'
 ): Promise<string> {
   if (cachedAdminToken) return cachedAdminToken;
 
