@@ -7,7 +7,6 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { EmptyState } from '@/src/components/EmptyState';
 import { GradientButton } from '@/src/components/GradientButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
-import { MOCK_MOVIES } from '@/src/data/mockData';
 import { checkOfflineDownloadEntitlement } from '@/src/services/downloads/downloadManager';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
@@ -17,6 +16,7 @@ export default function FreeMoviesScreen() {
   const router = useRouter();
   const {
     user,
+    movies,
     downloads,
     usedStorageMb,
     availableStorageMb,
@@ -32,7 +32,7 @@ export default function FreeMoviesScreen() {
   const [selectedFilter, setSelectedFilter] = useState<'All Free' | 'Offline Ready' | 'Drama' | 'Action' | 'Documentary'>('All Free');
 
   const freeMovies = useMemo(() => {
-    const base = MOCK_MOVIES.filter((m) => m.accessTier === 'FREE');
+    const base = movies.filter((m) => m.accessTier === 'FREE');
     const q = searchQuery.trim().toLowerCase();
     return base.filter((m) => {
       const matchesQuery =
@@ -45,7 +45,7 @@ export default function FreeMoviesScreen() {
           : m.genres.includes(selectedFilter);
       return matchesQuery && matchesFilter;
     });
-  }, [searchQuery, selectedFilter, user]);
+  }, [movies, searchQuery, selectedFilter, user]);
 
   return (
     <ScreenWrapper edges={['top', 'bottom']}>

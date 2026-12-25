@@ -1,22 +1,28 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GlassInput } from '@/src/components/GlassInput';
 import { GradientButton } from '@/src/components/GradientButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
+import { apiClient } from '@/src/services/api/client';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 
 export default function ResetPasswordScreen() {
   const router = useRouter();
+  const { phoneNumber = '', code = '' } = useLocalSearchParams<{
+    phoneNumber?: string;
+    code?: string;
+  }>();
   const { colors } = useAppTheme();
 
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
 
-  const handleReset = () => {
+  const handleReset = async () => {
     if (password.length < 6) {
       setErrorMsg('New password must be at least 6 characters.');
       return;
@@ -25,8 +31,21 @@ export default function ResetPasswordScreen() {
       setErrorMsg('Passwords do not match.');
       return;
     }
+    if (!phoneNumber || !code) {
+      setErrorMsg('Missing verification session. Please restart Forgot Password.');
+      return;
+    }
+
     setErrorMsg('');
-    setDone(true);
+    setSubmitting(true);
+    try {
+      await apiClient.resetPassword(phoneNumber, code, password);
+      setDone(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -49,7 +68,7 @@ export default function ResetPasswordScreen() {
           </Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
             {done
-              ? 'Your SomStream password has been updated. Sign in with your new credentials.'
+              ? 'Your SomStream password has been updated in Supabase Auth. Sign in with your new credentials.'
               : 'Choose a strong new password to protect your SomStream account.'}
           </Text>
         </View>
@@ -78,7 +97,11 @@ export default function ResetPasswordScreen() {
               onChangeText={setConfirm}
               error={errorMsg}
             />
-            <GradientButton title="Update Password" onPress={handleReset} />
+            <GradientButton
+              title={submitting ? 'Updating...' : 'Update Password'}
+              loading={submitting}
+              onPress={handleReset}
+            />
           </View>
         )}
       </ScrollView>

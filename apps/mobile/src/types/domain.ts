@@ -9,6 +9,8 @@ export interface UserProfile {
   fullName: string;
   username: string;
   email: string;
+  phoneNumber?: string;
+  phoneVerified?: boolean;
   avatar: MediaImageSource;
   subscriptionTier: 'Free' | 'Weekly' | 'Monthly' | 'Yearly';
   subscriptionStatus: 'Active' | 'Free Tier' | 'Expired';
@@ -52,7 +54,7 @@ export interface Movie {
   uploadedByAdmin: boolean;
   accessRules: MovieAccessRules;
   continueProgress?: number; // 0 to 1
-  isMockData: true;
+  isMockData?: boolean;
 }
 
 export interface Episode {
@@ -87,7 +89,7 @@ export interface Series {
   accessTier: AccessTier;
   seasonsCount: number;
   seasons: Season[];
-  isMockData: true;
+  isMockData?: boolean;
 }
 
 export type ChannelCategory = 'Sports' | 'News' | 'Entertainment' | 'Kids' | 'Documentary';

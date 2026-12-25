@@ -4,20 +4,37 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { GradientButton } from '@/src/components/GradientButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
+import { apiClient } from '@/src/services/api/client';
+import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
 
-export default function VerifyEmailScreen() {
+export default function VerifyPhoneOtpScreen() {
   const router = useRouter();
-  const { email = 'member@somstream.demo', flow = 'register' } = useLocalSearchParams<{
+  const { verifyPhoneOtp } = useApp();
+  const {
+    phoneNumber = '',
+    maskedPhone = '',
+    email = '',
+    flow = 'register',
+    password = '',
+    devOtp = '',
+  } = useLocalSearchParams<{
+    phoneNumber?: string;
+    maskedPhone?: string;
     email?: string;
     flow?: string;
+    password?: string;
+    devOtp?: string;
   }>();
   const { colors } = useAppTheme();
 
-  const [code, setCode] = useState('482910');
+  const [code, setCode] = useState(__DEV__ && devOtp ? devOtp : '');
   const [secondsLeft, setSecondsLeft] = useState(45);
+  const [verifying, setVerifying] = useState(false);
+  const [resending, setResending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
 
   useEffect(() => {
     if (secondsLeft <= 0) return;
@@ -25,16 +42,60 @@ export default function VerifyEmailScreen() {
     return () => clearTimeout(t);
   }, [secondsLeft]);
 
-  const handleVerify = () => {
-    if (code.trim().length < 6) {
-      setErrorMsg('Enter the 6-digit verification code.');
+  const targetDisplay = maskedPhone || phoneNumber || email || 'your registered phone';
+
+  const handleVerify = async () => {
+    const cleanCode = code.trim();
+    if (cleanCode.length !== 6) {
+      setErrorMsg('Enter the 6-digit SMS verification code.');
       return;
     }
     setErrorMsg('');
+    setInfoMsg('');
+
     if (flow === 'reset') {
-      router.replace('/(auth)/reset-password');
-    } else {
-      router.replace('/(tabs)');
+      router.replace({
+        pathname: '/(auth)/reset-password',
+        params: {
+          phoneNumber: phoneNumber || email,
+          code: cleanCode,
+        },
+      });
+      return;
+    }
+
+    setVerifying(true);
+    const result = await verifyPhoneOtp(phoneNumber, cleanCode, password || undefined);
+    setVerifying(false);
+
+    if (!result.ok) {
+      setErrorMsg(result.error ?? 'Verification failed. Please check the SMS code.');
+      return;
+    }
+
+    router.replace('/(tabs)');
+  };
+
+  const handleResend = async () => {
+    if (resending || secondsLeft > 0) return;
+    setResending(true);
+    setErrorMsg('');
+    setInfoMsg('');
+    try {
+      if (flow === 'reset') {
+        const res = await apiClient.forgotPassword(phoneNumber || email);
+        if (__DEV__ && res.testModeResetCode) setCode(res.testModeResetCode);
+        setInfoMsg('A new 6-digit SMS reset code has been dispatched.');
+      } else {
+        const res = await apiClient.resendPhoneOtp(phoneNumber);
+        if (__DEV__ && res.testModeOtpCode) setCode(res.testModeOtpCode);
+        setInfoMsg(res.message || 'A new 6-digit SMS code has been dispatched.');
+      }
+      setSecondsLeft(45);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to resend OTP right now.');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -47,12 +108,13 @@ export default function VerifyEmailScreen() {
 
         <View style={styles.headerBlock}>
           <View style={[styles.iconBadge, { backgroundColor: 'rgba(124, 58, 237, 0.16)' }]}>
-            <Ionicons name="mail-open-outline" size={30} color={colors.primaryLight} />
+            <Ionicons name="chatbox-ellipses-outline" size={30} color={colors.primaryLight} />
           </View>
-          <Text style={[styles.title, { color: colors.text }]}>Verify Your Email</Text>
+          <Text style={[styles.title, { color: colors.text }]}>Verify Phone Number</Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            We sent a 6-digit verification code to{' '}
-            <Text style={{ color: colors.text, fontWeight: '700' }}>{email}</Text>
+            Enter the 6-digit SMS OTP code sent to{' '}
+            <Text style={{ color: colors.text, fontWeight: '700' }}>{targetDisplay}</Text>.
+            Codes expire in 5 minutes.
           </Text>
         </View>
 
@@ -76,21 +138,28 @@ export default function VerifyEmailScreen() {
           {errorMsg ? (
             <Text style={[styles.errorText, { color: colors.live }]}>{errorMsg}</Text>
           ) : null}
+          {infoMsg ? (
+            <Text style={[styles.infoText, { color: colors.success }]}>{infoMsg}</Text>
+          ) : null}
 
-          <GradientButton title="Verify & Continue" onPress={handleVerify} />
+          <GradientButton
+            title={verifying ? 'Verifying...' : 'Verify SMS Code'}
+            loading={verifying}
+            onPress={handleVerify}
+          />
 
           <View style={styles.resendRow}>
             <Text style={[styles.resendLabel, { color: colors.textSecondary }]}>
-              Didn’t receive a code?{' '}
+              Didn’t receive an SMS?{' '}
             </Text>
             {secondsLeft > 0 ? (
               <Text style={[styles.timerText, { color: colors.textMuted }]}>
                 Resend in {secondsLeft}s
               </Text>
             ) : (
-              <Pressable onPress={() => setSecondsLeft(45)}>
+              <Pressable onPress={handleResend} disabled={resending}>
                 <Text style={[styles.resendAction, { color: colors.primaryLight }]}>
-                  Resend Code
+                  {resending ? 'Sending...' : 'Resend OTP'}
                 </Text>
               </Pressable>
             )}
@@ -132,7 +201,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
-    maxWidth: 300,
+    maxWidth: 310,
   },
   codeSection: {
     gap: 18,
@@ -148,6 +217,11 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   errorText: {
+    fontSize: 13,
+    textAlign: 'center',
+    fontWeight: '600',
+  },
+  infoText: {
     fontSize: 13,
     textAlign: 'center',
     fontWeight: '600',

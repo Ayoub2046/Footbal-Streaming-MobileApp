@@ -23,11 +23,8 @@ import { SomStreamLogo } from '@/src/components/SomStreamLogo';
 import { TeamCrest } from '@/src/components/TeamCrest';
 import { APP_IMAGES } from '@/src/data/assets';
 import {
-  MOCK_CHANNELS,
   MOCK_HIGHLIGHTS,
   MOCK_MATCHES,
-  MOCK_MOVIES,
-  MOCK_SERIES,
 } from '@/src/data/mockData';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
@@ -83,7 +80,7 @@ const HERO_SLIDES: HeroSlide[] = [
 export default function HomeScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const { user, unreadNotificationCount, copy } = useApp();
+  const { user, movies, seriesList, liveChannels, unreadNotificationCount, copy } = useApp();
   const { colors } = useAppTheme();
 
   const [heroIndex, setHeroIndex] = useState(0);
@@ -95,9 +92,10 @@ export default function HomeScreen() {
     setHeroIndex(Math.max(0, Math.min(HERO_SLIDES.length - 1, nextIdx)));
   };
 
-  const continueWatchingMovies = MOCK_MOVIES.filter((m) => (m.continueProgress ?? 0) > 0);
-  const freeMovies = MOCK_MOVIES.filter((m) => m.accessTier === 'FREE');
+  const continueWatchingMovies = movies.filter((m) => (m.continueProgress ?? 0) > 0);
+  const freeMovies = movies.filter((m) => m.accessTier === 'FREE');
   const liveMatches = MOCK_MATCHES.filter((m) => m.status === 'LIVE');
+  const recommendedMovies = movies.slice(0, 4);
 
   return (
     <ScreenWrapper edges={['top']}>
@@ -357,7 +355,7 @@ export default function HomeScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.horizontalRow}>
-          {MOCK_CHANNELS.slice(0, 6).map((ch) => (
+          {liveChannels.slice(0, 6).map((ch) => (
             <Pressable
               key={ch.id}
               onPress={() =>
@@ -425,7 +423,7 @@ export default function HomeScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.horizontalRow}>
-          {MOCK_MOVIES.slice().reverse().map((movie) => (
+          {movies.slice().reverse().map((movie) => (
             <PosterCard
               key={`tr_${movie.id}`}
               title={movie.title}
@@ -450,7 +448,7 @@ export default function HomeScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.horizontalRow}>
-          {MOCK_SERIES.map((series) => (
+          {seriesList.map((series) => (
             <PosterCard
               key={series.id}
               title={series.title}
@@ -520,7 +518,7 @@ export default function HomeScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={[styles.horizontalRow, { paddingBottom: 24 }]}>
-          {[MOCK_MOVIES[4], MOCK_MOVIES[1], MOCK_MOVIES[0], MOCK_MOVIES[5]].map((movie) => (
+          {recommendedMovies.map((movie) => (
             <PosterCard
               key={`rec_${movie.id}`}
               title={movie.title}

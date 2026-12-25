@@ -14,7 +14,7 @@ import {
 import { EmptyState } from '@/src/components/EmptyState';
 import { PosterCard } from '@/src/components/PosterCard';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
-import { MOCK_MOVIES, MOCK_SERIES } from '@/src/data/mockData';
+import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { GRADIENTS, RADII } from '@/src/theme/tokens';
 import { AccessTier } from '@/src/types/domain';
@@ -47,6 +47,7 @@ interface CatalogEntry {
 export default function MoviesAndSeriesScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
+  const { movies, seriesList } = useApp();
   const { colors } = useAppTheme();
 
   const [selectedFilter, setSelectedFilter] = useState<string>('All');
@@ -60,7 +61,7 @@ export default function MoviesAndSeriesScreen() {
   const cardHeight = Math.round(cardWidth * 1.44);
 
   const catalog = useMemo<CatalogEntry[]>(() => {
-    const movieEntries: CatalogEntry[] = MOCK_MOVIES.map((m) => ({
+    const movieEntries: CatalogEntry[] = movies.map((m) => ({
       kind: 'movie',
       id: m.id,
       title: m.title,
@@ -73,7 +74,7 @@ export default function MoviesAndSeriesScreen() {
       accessTier: m.accessTier,
     }));
 
-    const seriesEntries: CatalogEntry[] = MOCK_SERIES.map((s) => ({
+    const seriesEntries: CatalogEntry[] = seriesList.map((s) => ({
       kind: 'series',
       id: s.id,
       title: s.title,
@@ -91,7 +92,7 @@ export default function MoviesAndSeriesScreen() {
     if (selectedFilter === 'Movies') return movieEntries;
     if (selectedFilter === 'Series') return seriesEntries;
     return all.filter((item) => item.genres.includes(selectedFilter));
-  }, [selectedFilter]);
+  }, [movies, selectedFilter, seriesList]);
 
   return (
     <ScreenWrapper edges={['top']}>

@@ -13,31 +13,37 @@ export default function ForgotPasswordScreen() {
   const router = useRouter();
   const { colors } = useAppTheme();
 
-  const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('+252');
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const handleSendCode = async () => {
-    if (!email.trim() || !email.includes('@')) {
-      setErrorMsg('Please enter the email associated with your SomStream account.');
+    const clean = phoneNumber.trim();
+    if (clean.replace(/[^0-9]/g, '').length < 8) {
+      setErrorMsg('Enter your registered Somali (+252...) or international phone number.');
       return;
     }
     setErrorMsg('');
     setSubmitting(true);
     let devCode = '';
     try {
-      const res = await apiClient.forgotPassword(email);
+      const res = await apiClient.forgotPassword(clean);
       if (__DEV__ && res.testModeResetCode) {
         devCode = res.testModeResetCode;
       }
     } catch {
-      // Proceed to verification UI without leaking account existence
+      // Generic flow — never leak whether a phone number is registered
     } finally {
       setSubmitting(false);
     }
     router.push({
       pathname: '/(auth)/verify-email',
-      params: { email, flow: 'reset', ...(devCode ? { resetCode: devCode } : {}) },
+      params: {
+        phoneNumber: clean,
+        maskedPhone: clean,
+        flow: 'reset',
+        ...(devCode ? { devOtp: devCode } : {}),
+      },
     });
   };
 
@@ -58,23 +64,23 @@ export default function ForgotPasswordScreen() {
           </View>
           <Text style={[styles.title, { color: colors.text }]}>Forgot Password?</Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Enter your email address and we will send a 6-digit verification code to reset your password.
+            Enter your registered phone number and we will send a 6-digit SMS OTP to reset your password.
           </Text>
         </View>
 
         <View style={styles.form}>
           <GlassInput
-            iconName="mail-outline"
-            placeholder="Email Address"
-            keyboardType="email-address"
+            iconName="call-outline"
+            placeholder="Registered Phone (+25261...)"
+            keyboardType="phone-pad"
             autoCapitalize="none"
-            value={email}
-            onChangeText={setEmail}
+            value={phoneNumber}
+            onChangeText={setPhoneNumber}
             error={errorMsg}
           />
 
           <GradientButton
-            title={submitting ? 'Sending...' : 'Send Verification Code'}
+            title={submitting ? 'Sending SMS OTP...' : 'Send SMS Reset Code'}
             disabled={submitting}
             onPress={handleSendCode}
           />

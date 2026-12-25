@@ -16,6 +16,7 @@ import {
   INITIAL_UPLOAD_JOBS,
   INITIAL_USERS,
 } from '@/data/adminMockData';
+import { adminApiFetch } from '@/services/apiClient';
 import {
   AccessTier,
   AdminActivityEvent,
@@ -36,6 +37,163 @@ import {
   MovieUploadJob,
   PaymentTransaction,
 } from '@/types/admin';
+
+export interface LiveDatabaseAnalytics {
+  source: string;
+  totalUsers: number;
+  activeUsers: number;
+  verifiedUsers: number;
+  premiumSubscribers: number;
+  activeSubscriptions: number;
+  expiredSubscriptions: number;
+  freeUsers: number;
+  totalMovies: number;
+  freeMovies: number;
+  totalSeries: number;
+  activeChannels: number;
+  totalChannels: number;
+  testChannels: number;
+  licensedChannels: number;
+  totalDownloads: number;
+  activeStreamingViewers: number;
+  totalTransactions: number;
+  verifiedRevenueUsd: number;
+}
+
+interface ApiMovieItem {
+  id: string;
+  title: string;
+  description?: string;
+  posterUrl?: string;
+  backdropUrl?: string;
+  genre?: string;
+  genres?: string[];
+  releaseYear?: number;
+  durationMinutes?: number;
+  language?: string;
+  subtitles?: string[];
+  trailerUrl?: string;
+  streamUrl?: string;
+  accessTier?: string;
+  published?: boolean;
+  fileSizeMb?: number;
+  uploadedBy?: string;
+  createdAt?: string;
+  viewsCount?: number;
+  downloadsCount?: number;
+  freeOnlineAllowed?: boolean;
+  freeOfflineDownloadAllowed?: boolean;
+  premiumOnlineAllowed?: boolean;
+  premiumOfflineDownloadAllowed?: boolean;
+  downloadExpirationDays?: number | null;
+  availableTerritories?: string[];
+  availableFrom?: string;
+  availableUntil?: string;
+  drmProtected?: boolean;
+}
+
+interface ApiChannelItem {
+  id: string;
+  name: string;
+  shortCode?: string;
+  brandColor?: string;
+  secondaryColor?: string;
+  logoUrl?: string;
+  category?: ChannelCategory;
+  country?: string;
+  providerId?: string;
+  sourceType?: string;
+  licenseType?: string;
+  accessTier?: string;
+  availableTerritories?: string[];
+  enabled?: boolean;
+  isLive?: boolean;
+  viewerCount?: number;
+  bitrateKbps?: number;
+  streamHealth?: 'healthy' | 'degraded' | 'offline';
+  lastTestedAt?: string | null;
+  currentProgram?: string;
+  epg?: AdminEpgProgram[];
+}
+
+interface ApiUserItem {
+  id: string;
+  fullName: string;
+  username: string;
+  email: string;
+  avatarUrl?: string;
+  role: string;
+  accountStatus?: string;
+  countryCode?: string;
+  createdAt?: string;
+  lastLoginAt?: string | null;
+  subscription?: {
+    planCode?: string;
+    status?: string;
+  };
+}
+
+interface ApiSeriesItem {
+  id: string;
+  title: string;
+  description?: string;
+  posterUrl?: string;
+  backdropUrl?: string;
+  genre?: string;
+  genres?: string[];
+  releaseYear?: number;
+  rating?: number;
+  accessTier?: string;
+  published?: boolean;
+  seasons?: {
+    seasonNumber: number;
+    episodes?: {
+      id: string;
+      episodeNumber: number;
+      title: string;
+      description?: string;
+      durationMinutes?: number;
+      thumbnailUrl?: string;
+      streamUrl?: string;
+      published?: boolean;
+    }[];
+  }[];
+}
+
+interface ApiProviderItem {
+  id: string;
+  name: string;
+  vendorType: string;
+  endpointHost: string;
+  status: string;
+  maskedKeyHint?: string;
+  uptimePercent?: number;
+  latencyMs?: number;
+  supportsEpg?: boolean;
+  supportsAbr?: boolean;
+  lastSyncedAt?: string | null;
+}
+
+interface ApiPaymentItem {
+  id: string;
+  referenceId: string;
+  userName?: string;
+  userEmail?: string;
+  planCode?: string;
+  amountCents?: number;
+  provider?: string;
+  status?: string;
+  createdAt?: string;
+}
+
+interface ApiAuditItem {
+  id: string;
+  action: string;
+  actorEmail?: string | null;
+  resourceType: string;
+  resourceId?: string | null;
+  createdAt?: string;
+}
 
 export interface NewMovieUploadInput {
   title: string;
@@ -64,6 +222,9 @@ export interface PendingQuickFile {
 
 interface AdminContextValue {
   isAuthenticated: boolean;
+  apiSynced: boolean;
+  liveAnalytics: LiveDatabaseAnalytics | null;
+  refreshFromDatabase: () => Promise<void>;
   currentAdmin: {
     name: string;
     email: string;
@@ -135,10 +296,43 @@ interface AdminContextValue {
 
 const AdminContext = createContext<AdminContextValue | null>(null);
 
+function mapRoleSlugToDisplay(slug: string): AdminRole {
+  if (slug === 'super_admin') return 'Super Admin';
+  if (slug === 'content_manager') return 'Content Manager';
+  if (slug === 'channel_ops' || slug === 'admin') return 'Channel Ops';
+  if (slug === 'moderator' || slug === 'support' || slug === 'support_agent') return 'Moderator';
+  return 'Subscriber';
+}
+
+function mapDisplayRoleToSlug(role: AdminRole): string {
+  if (role === 'Super Admin') return 'super_admin';
+  if (role === 'Content Manager') return 'content_manager';
+  if (role === 'Channel Ops') return 'admin';
+  if (role === 'Moderator') return 'support_agent';
+  return 'customer';
+}
+
+function mapVendorType(raw: string): ChannelProvider['vendorType'] {
+  if (raw === 'Broadcast CDN' || raw === 'Sports Rights Feed' || raw === 'Public News API') {
+    return raw;
+  }
+  return 'REST + HLS Aggregator';
+}
+
+function mapPaymentMethod(provider?: string): PaymentTransaction['method'] {
+  if (provider === 'stripe') return 'Stripe Card';
+  if (provider === 'google_play') return 'Google Play Billing';
+  if (provider === 'apple_iap') return 'Apple In-App Purchase';
+  return 'EVC Plus / Zaad';
+}
+
 export function AdminProvider({ children }: { children: React.ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(true);
+  const [apiSynced, setApiSynced] = useState(false);
+  const [liveAnalytics, setLiveAnalytics] = useState<LiveDatabaseAnalytics | null>(null);
+
   const [currentAdmin, setCurrentAdmin] = useState({
-    name: 'Ayuob Adan',
+    name: 'SomStream Super Admin',
     email: 'admin@somstream.demo',
     role: 'Super Admin' as AdminRole,
     avatarUrl: '/images/avatar-default.jpg',
@@ -153,7 +347,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   const [matches, setMatches] = useState<AdminSportsMatch[]>(INITIAL_MATCHES);
   const [users, setUsers] = useState<AdminUser[]>(INITIAL_USERS);
   const [plans, setPlans] = useState<AdminSubscriptionPlan[]>(INITIAL_PLANS);
-  const [payments] = useState<PaymentTransaction[]>(INITIAL_PAYMENTS);
+  const [payments, setPayments] = useState<PaymentTransaction[]>(INITIAL_PAYMENTS);
   const [broadcasts, setBroadcasts] = useState<AdminNotificationBroadcast[]>(INITIAL_BROADCASTS);
   const [recentActivity, setRecentActivity] = useState<AdminActivityEvent[]>(INITIAL_RECENT_ACTIVITY);
   const [settings, setSettings] = useState<AdminSettingsState>(INITIAL_ADMIN_SETTINGS);
@@ -166,7 +360,272 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
     ]);
   }, []);
 
-  // Background upload & transcoding simulation loop
+  const refreshFromDatabase = useCallback(async () => {
+    try {
+      const [
+        analyticsRes,
+        moviesRes,
+        channelsRes,
+        usersRes,
+        seriesRes,
+        providersRes,
+        paymentsRes,
+        auditRes,
+      ] = await Promise.all([
+        adminApiFetch<LiveDatabaseAnalytics>('/api/admin/analytics'),
+        adminApiFetch<{ items: ApiMovieItem[] }>('/api/admin/movies'),
+        adminApiFetch<{ items: ApiChannelItem[] }>('/api/admin/channels'),
+        adminApiFetch<{ items: ApiUserItem[] }>('/api/admin/users'),
+        adminApiFetch<{ items: ApiSeriesItem[] }>('/api/admin/series'),
+        adminApiFetch<{ items: ApiProviderItem[] }>('/api/admin/providers'),
+        adminApiFetch<{ items: ApiPaymentItem[] }>('/api/admin/payments'),
+        adminApiFetch<{ items: ApiAuditItem[] }>('/api/admin/audit-logs?limit=15'),
+      ]);
+
+      setLiveAnalytics(analyticsRes);
+      setApiSynced(true);
+
+      if (Array.isArray(moviesRes.items)) {
+        setMovies(
+          moviesRes.items.map((m) => ({
+            id: m.id,
+            title: m.title,
+            description: m.description ?? '',
+            posterUrl: m.posterUrl ?? '/images/poster-mogadishu.jpg',
+            backdropUrl: m.backdropUrl ?? m.posterUrl ?? '/images/poster-horizon.jpg',
+            genre: m.genre ?? m.genres?.[0] ?? 'Drama',
+            genres: Array.isArray(m.genres) ? m.genres : ['Drama'],
+            releaseYear: Number(m.releaseYear ?? 2026),
+            durationMinutes: Number(m.durationMinutes ?? 90),
+            language: m.language ?? 'Somali / English',
+            subtitles: Array.isArray(m.subtitles) ? m.subtitles : ['English', 'Somali'],
+            trailerUrl: m.trailerUrl ?? '',
+            streamUrl: m.streamUrl ?? '',
+            accessTier: m.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
+            published: Boolean(m.published),
+            fileSizeMb: Number(m.fileSizeMb ?? 320),
+            uploadedBy: m.uploadedBy ?? 'Admin',
+            uploadedAt: m.createdAt ? new Date(m.createdAt).toLocaleDateString() : 'Synced',
+            encodingStatus: 'Completed',
+            thumbnailStatus: 'Generated',
+            playbackReady: true,
+            viewsCount: Number(m.viewsCount ?? 0),
+            downloadsCount: Number(m.downloadsCount ?? 0),
+            accessRules: {
+              freeOnline: Boolean(m.freeOnlineAllowed),
+              freeOfflineDownload: Boolean(m.freeOfflineDownloadAllowed),
+              premiumOnline: Boolean(m.premiumOnlineAllowed),
+              premiumOfflineDownload: Boolean(m.premiumOfflineDownloadAllowed),
+              downloadExpirationDays: m.downloadExpirationDays ?? 30,
+              availableTerritories: Array.isArray(m.availableTerritories)
+                ? m.availableTerritories
+                : ['Global'],
+              availableFrom: m.availableFrom ?? '2026-01-01',
+              availableUntil: m.availableUntil,
+              drmProtected: Boolean(m.drmProtected),
+            },
+          }))
+        );
+      }
+
+      if (Array.isArray(channelsRes.items)) {
+        setChannels(
+          channelsRes.items.map((c) => ({
+            id: c.id,
+            name: c.name,
+            shortCode: c.shortCode ?? 'TV',
+            brandColor: c.brandColor ?? '#7C3AED',
+            secondaryColor: c.secondaryColor ?? '#2563EB',
+            logoUrl: c.logoUrl,
+            category: c.category ?? 'Entertainment',
+            country: c.country ?? 'Somalia',
+            providerId: c.providerId ?? '',
+            providerName:
+              c.licenseType === 'LICENSED_CHANNEL' || c.sourceType === 'LICENSED_PROVIDER'
+                ? 'LICENSED CHANNEL'
+                : 'TEST CHANNEL',
+            accessTier: c.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
+            availableTerritories: Array.isArray(c.availableTerritories)
+              ? c.availableTerritories
+              : ['Global'],
+            enabled: Boolean(c.enabled),
+            isLive: Boolean(c.isLive),
+            viewerCount: Number(c.viewerCount ?? 0),
+            bitrateKbps: Number(c.bitrateKbps ?? 4800),
+            streamHealth: c.streamHealth ?? 'healthy',
+            lastTestedAt: c.lastTestedAt
+              ? new Date(c.lastTestedAt).toLocaleTimeString()
+              : 'Not tested',
+            currentProgram: c.currentProgram ?? `${c.name} — Live`,
+            epg: Array.isArray(c.epg) ? c.epg : [],
+          }))
+        );
+      }
+
+      if (Array.isArray(usersRes.items)) {
+        setUsers(
+          usersRes.items.map((u) => ({
+            id: u.id,
+            fullName: u.fullName,
+            username: u.username,
+            email: u.email,
+            avatarUrl: u.avatarUrl ?? '/images/avatar-default.jpg',
+            role: mapRoleSlugToDisplay(u.role),
+            subscriptionTier:
+              u.subscription?.planCode === 'yearly'
+                ? 'Yearly'
+                : u.subscription?.planCode === 'monthly'
+                ? 'Monthly'
+                : u.subscription?.planCode === 'weekly'
+                ? 'Weekly'
+                : 'Free',
+            subscriptionStatus:
+              u.subscription?.status === 'active'
+                ? 'Active'
+                : u.subscription?.status === 'expired'
+                ? 'Expired'
+                : 'Free Tier',
+            accountStatus: u.accountStatus === 'suspended' ? 'Suspended' : 'Active',
+            country: u.countryCode ?? 'SO',
+            joinedAt: u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—',
+            lastActiveAt: u.lastLoginAt
+              ? new Date(u.lastLoginAt).toLocaleString()
+              : 'Synced',
+            downloadsCount: 0,
+            streamsThisMonth: 0,
+            recentActivity: [],
+          }))
+        );
+      }
+
+      if (Array.isArray(seriesRes.items)) {
+        const mappedSeries: AdminSeries[] = [];
+        const mappedEps: AdminEpisode[] = [];
+        for (const s of seriesRes.items) {
+          const seasonsArr = Array.isArray(s.seasons) ? s.seasons : [];
+          let totalEps = 0;
+          for (const sn of seasonsArr) {
+            for (const ep of sn.episodes ?? []) {
+              totalEps += 1;
+              mappedEps.push({
+                id: ep.id,
+                seriesId: s.id,
+                seriesTitle: s.title,
+                seasonNumber: sn.seasonNumber,
+                episodeNumber: ep.episodeNumber,
+                title: ep.title,
+                description: ep.description ?? '',
+                durationLabel: `${Number(ep.durationMinutes ?? 45)}m`,
+                thumbnailUrl: ep.thumbnailUrl ?? s.posterUrl ?? '/images/poster-stadium.jpg',
+                streamUrl: ep.streamUrl ?? '',
+                published: Boolean(ep.published),
+                viewsCount: 0,
+              });
+            }
+          }
+          const genres = Array.isArray(s.genres) && s.genres.length ? s.genres : [s.genre ?? 'Drama'];
+          mappedSeries.push({
+            id: s.id,
+            title: s.title,
+            description: s.description ?? '',
+            posterUrl: s.posterUrl ?? '/images/poster-stadium.jpg',
+            backdropUrl: s.backdropUrl ?? s.posterUrl ?? '/images/poster-stadium.jpg',
+            genre: genres[0],
+            genres,
+            releaseYear: Number(s.releaseYear ?? 2026),
+            rating: Number(s.rating ?? 4.7),
+            accessTier: s.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
+            seasonsCount: Math.max(1, seasonsArr.length),
+            episodesCount: totalEps,
+            published: Boolean(s.published),
+            updatedAt: 'Synced',
+          });
+        }
+        setSeries(mappedSeries);
+        setEpisodes(mappedEps);
+      }
+
+      if (Array.isArray(providersRes.items)) {
+        setProviders(
+          providersRes.items.map((p) => ({
+            id: p.id,
+            name: p.name,
+            vendorType: mapVendorType(p.vendorType),
+            endpointHost: p.endpointHost,
+            status:
+              p.status === 'connected' || p.status === 'degraded'
+                ? p.status
+                : 'awaiting_credentials',
+            credentialsConfigured: p.status === 'connected',
+            maskedKeyHint: p.maskedKeyHint ?? 'Not configured',
+            uptimePercent: Number(p.uptimePercent ?? 99.9),
+            latencyMs: Number(p.latencyMs ?? 50),
+            importedChannelsCount: 0,
+            availableCatalogCount: 0,
+            supportsEpg: Boolean(p.supportsEpg),
+            supportsAdaptiveBitrate: Boolean(p.supportsAbr),
+            lastSyncAt: p.lastSyncedAt
+              ? new Date(p.lastSyncedAt).toLocaleString()
+              : 'Never',
+          }))
+        );
+      }
+
+      if (Array.isArray(paymentsRes.items)) {
+        setPayments(
+          paymentsRes.items.map((p) => ({
+            id: p.id,
+            referenceId: p.referenceId,
+            userName: p.userName ?? 'Customer',
+            userEmail: p.userEmail ?? '',
+            planName: `${String(p.planCode ?? 'monthly').toUpperCase()} Plan`,
+            amountUsd: Number(((p.amountCents ?? 0) / 100).toFixed(2)),
+            method: mapPaymentMethod(p.provider),
+            status:
+              p.status === 'SUCCESS'
+                ? 'Succeeded'
+                : p.status === 'PENDING' || p.status === 'CREATED'
+                ? 'Pending'
+                : p.status === 'REFUNDED'
+                ? 'Refunded'
+                : 'Failed',
+            createdAt: p.createdAt ? new Date(p.createdAt).toLocaleString() : '—',
+          }))
+        );
+      }
+
+      if (Array.isArray(auditRes.items) && auditRes.items.length > 0) {
+        setRecentActivity(
+          auditRes.items.map((a) => ({
+            id: a.id,
+            type: a.action.includes('channel')
+              ? 'channel'
+              : a.action.includes('user') || a.action.includes('auth')
+              ? 'user'
+              : a.action.includes('movie')
+              ? 'upload'
+              : a.action.includes('payment')
+              ? 'payment'
+              : 'alert',
+            title: a.action,
+            detail: `${a.actorEmail ?? 'system'} • ${a.resourceType}${a.resourceId ? ` (${a.resourceId.slice(0, 8)})` : ''}`,
+            timeAgo: a.createdAt ? new Date(a.createdAt).toLocaleTimeString() : 'Live',
+          }))
+        );
+      }
+    } catch {
+      setApiSynced(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const timer = setTimeout(() => {
+      void refreshFromDatabase();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isAuthenticated, refreshFromDatabase]);
+
   useEffect(() => {
     const hasActive = uploadJobs.some(
       (j) =>
@@ -182,11 +641,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       setUploadJobs((prevJobs) =>
         prevJobs.map((job) => {
           if (job.stage === 'ready' || job.stage === 'failed') return job;
-
-          if (job.stage === 'queued') {
-            return { ...job, stage: 'uploading', progress: 12 };
-          }
-
+          if (job.stage === 'queued') return { ...job, stage: 'uploading', progress: 12 };
           if (job.stage === 'uploading') {
             const nextProg = Math.min(100, job.progress + 22);
             if (nextProg >= 100) {
@@ -194,7 +649,6 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
             }
             return { ...job, progress: nextProg };
           }
-
           if (job.stage === 'encoding') {
             const nextEnc = Math.min(100, job.encodingProgress + 28);
             if (nextEnc >= 100) {
@@ -202,7 +656,6 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
             }
             return { ...job, encodingProgress: nextEnc };
           }
-
           if (job.stage === 'thumbnails') {
             newlyReadyMovieIds.push(job.movieId);
             return {
@@ -212,7 +665,6 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
               playbackReady: true,
             };
           }
-
           return job;
         })
       );
@@ -294,7 +746,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
         thumbnailGenerated: false,
         playbackReady: false,
         errorMessage: input.simulateError
-          ? 'Storage chunk checksum mismatch during multipart upload (simulated failure). Click Retry to recover.'
+          ? 'Storage chunk checksum mismatch during multipart upload (simulated failure).'
           : undefined,
         startedAt: 'Just now',
         accessTier: input.accessTier,
@@ -303,78 +755,121 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
 
       setMovies((prev) => [newMovie, ...prev]);
       setUploadJobs((prev) => [job, ...prev]);
-      pushActivity({
-        type: input.simulateError ? 'alert' : 'upload',
-        title: `${input.simulateError ? 'Upload Interrupted' : 'Movie Upload Started'}: ${input.title}`,
-        detail: `${input.accessTier} • ${input.fileName} (${Math.round(input.fileSizeMb)} MB) via pre-signed background storage`,
-      });
+
+      if (!input.simulateError) {
+        adminApiFetch('/api/admin/movies', {
+          method: 'POST',
+          body: {
+            title: input.title.trim(),
+            description: input.description.trim(),
+            posterUrl: input.posterUrl || '/images/poster-mogadishu.jpg',
+            backdropUrl: input.backdropUrl || input.posterUrl || '/images/poster-horizon.jpg',
+            genre: input.genre,
+            genres: input.genres.length ? input.genres : [input.genre],
+            releaseYear: input.releaseYear,
+            durationMinutes: input.durationMinutes,
+            language: input.language,
+            subtitles: input.subtitles,
+            trailerUrl: input.trailerUrl,
+            accessTier: input.accessTier,
+            fileSizeMb: Math.max(1, Math.round(input.fileSizeMb)),
+            freeOnlineAllowed: input.accessRules.freeOnline,
+            freeOfflineDownloadAllowed: input.accessRules.freeOfflineDownload,
+            premiumOnlineAllowed: input.accessRules.premiumOnline,
+            premiumOfflineDownloadAllowed: input.accessRules.premiumOfflineDownload,
+            downloadExpirationDays: input.accessRules.downloadExpirationDays,
+            availableTerritories: input.accessRules.availableTerritories,
+            drmProtected: input.accessRules.drmProtected,
+            published: input.published,
+          },
+        })
+          .then(() => refreshFromDatabase())
+          .catch(() => undefined);
+      }
+
       return job;
     },
-    [currentAdmin.name, pushActivity]
+    [currentAdmin.name, refreshFromDatabase]
   );
 
   const retryUploadJob = useCallback((jobId: string) => {
     setUploadJobs((prev) =>
       prev.map((j) =>
         j.id === jobId
-          ? {
-              ...j,
-              stage: 'uploading',
-              progress: 35,
-              encodingProgress: 0,
-              errorMessage: undefined,
-            }
+          ? { ...j, stage: 'uploading', progress: 35, encodingProgress: 0, errorMessage: undefined }
           : j
       )
     );
   }, []);
 
-  const updateMovie = useCallback((movieId: string, patch: Partial<AdminMovie>) => {
-    setMovies((prev) => prev.map((m) => (m.id === movieId ? { ...m, ...patch } : m)));
-  }, []);
+  const updateMovie = useCallback(
+    (movieId: string, patch: Partial<AdminMovie>) => {
+      setMovies((prev) => prev.map((m) => (m.id === movieId ? { ...m, ...patch } : m)));
+      adminApiFetch(`/api/admin/movies/${movieId}`, {
+        method: 'PATCH',
+        body: {
+          title: patch.title,
+          description: patch.description,
+          accessTier: patch.accessTier,
+          published: patch.published,
+          freeOnlineAllowed: patch.accessRules?.freeOnline,
+          freeOfflineDownloadAllowed: patch.accessRules?.freeOfflineDownload,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
+    },
+    [refreshFromDatabase]
+  );
 
   const toggleMoviePublish = useCallback(
     (movieId: string) => {
-      setMovies((prev) =>
-        prev.map((m) => {
-          if (m.id !== movieId) return m;
-          const next = !m.published;
-          pushActivity({
-            type: 'upload',
-            title: `${next ? 'Published' : 'Unpublished'} Movie: ${m.title}`,
-            detail: `${m.accessTier} access • Offline download: ${
-              m.accessRules.freeOfflineDownload || m.accessRules.premiumOfflineDownload
-                ? 'Enabled'
-                : 'Disabled'
-            }`,
-          });
-          return { ...m, published: next };
-        })
-      );
+      const target = movies.find((m) => m.id === movieId);
+      if (!target) return;
+      const next = !target.published;
+      setMovies((prev) => prev.map((m) => (m.id === movieId ? { ...m, published: next } : m)));
+      adminApiFetch(`/api/admin/movies/${movieId}`, {
+        method: 'PATCH',
+        body: { published: next },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    [pushActivity]
+    [movies, refreshFromDatabase]
   );
 
-  const deleteMovie = useCallback((movieId: string) => {
-    setMovies((prev) => prev.filter((m) => m.id !== movieId));
-    setUploadJobs((prev) => prev.filter((j) => j.movieId !== movieId));
-  }, []);
+  const deleteMovie = useCallback(
+    (movieId: string) => {
+      setMovies((prev) => prev.filter((m) => m.id !== movieId));
+      setUploadJobs((prev) => prev.filter((j) => j.movieId !== movieId));
+      adminApiFetch(`/api/admin/movies/${movieId}`, { method: 'DELETE' })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
+    },
+    [refreshFromDatabase]
+  );
 
   const addSeries = useCallback(
     (input: Omit<AdminSeries, 'id' | 'updatedAt'>) => {
-      const created: AdminSeries = {
-        ...input,
-        id: `ser_${Date.now()}`,
-        updatedAt: 'Just now',
-      };
-      setSeries((prev) => [created, ...prev]);
-      pushActivity({
-        type: 'upload',
-        title: `Series Created: ${input.title}`,
-        detail: `${input.accessTier} • ${input.seasonsCount} Season(s)`,
-      });
+      adminApiFetch('/api/admin/series', {
+        method: 'POST',
+        body: {
+          title: input.title,
+          description: input.description,
+          posterUrl: input.posterUrl,
+          backdropUrl: input.backdropUrl,
+          genres: input.genres?.length ? input.genres : [input.genre],
+          releaseYear: input.releaseYear,
+          accessTier: input.accessTier,
+          published: input.published,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => {
+          setSeries((prev) => [{ ...input, id: `ser_${Date.now()}`, updatedAt: 'Just now' }, ...prev]);
+        });
     },
-    [pushActivity]
+    [refreshFromDatabase]
   );
 
   const toggleSeriesPublish = useCallback((seriesId: string) => {
@@ -385,31 +880,26 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
 
   const addEpisode = useCallback(
     (input: Omit<AdminEpisode, 'id' | 'viewsCount'>) => {
-      const created: AdminEpisode = {
-        ...input,
-        id: `ep_${Date.now()}`,
-        viewsCount: 0,
-      };
-      setEpisodes((prev) => [created, ...prev]);
-      setSeries((prev) =>
-        prev.map((s) =>
-          s.id === input.seriesId
-            ? {
-                ...s,
-                episodesCount: s.episodesCount + 1,
-                seasonsCount: Math.max(s.seasonsCount, input.seasonNumber),
-                updatedAt: 'Just now',
-              }
-            : s
-        )
-      );
-      pushActivity({
-        type: 'upload',
-        title: `Episode Added: ${input.seriesTitle} S${input.seasonNumber}E${input.episodeNumber}`,
-        detail: input.title,
-      });
+      const parsedMins = parseInt(input.durationLabel.replace(/[^0-9]/g, ''), 10) || 45;
+      adminApiFetch(`/api/admin/series/${input.seriesId}/episodes`, {
+        method: 'POST',
+        body: {
+          seasonNumber: input.seasonNumber,
+          episodeNumber: input.episodeNumber,
+          title: input.title,
+          description: input.description,
+          durationMinutes: parsedMins,
+          thumbnailUrl: input.thumbnailUrl,
+          streamUrl: input.streamUrl,
+          published: input.published,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => {
+          setEpisodes((prev) => [{ ...input, id: `ep_${Date.now()}`, viewsCount: 0 }, ...prev]);
+        });
     },
-    [pushActivity]
+    [refreshFromDatabase]
   );
 
   const toggleEpisodePublish = useCallback((episodeId: string) => {
@@ -420,71 +910,100 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
 
   const toggleChannelEnabled = useCallback(
     (channelId: string) => {
+      const ch = channels.find((c) => c.id === channelId);
+      if (!ch) return;
+      const next = !ch.enabled;
       setChannels((prev) =>
-        prev.map((c) => {
-          if (c.id !== channelId) return c;
-          const next = !c.enabled;
-          pushActivity({
-            type: 'channel',
-            title: `Channel ${next ? 'Enabled' : 'Disabled'}: ${c.name}`,
-            detail: `${c.category} • ${c.country}`,
-          });
-          return {
-            ...c,
-            enabled: next,
-            isLive: next,
-            streamHealth: next ? 'healthy' : 'offline',
-            viewerCount: next ? Math.max(1200, c.viewerCount) : 0,
-          };
-        })
+        prev.map((c) =>
+          c.id === channelId
+            ? { ...c, enabled: next, isLive: next, streamHealth: next ? 'healthy' : 'offline' }
+            : c
+        )
       );
+      adminApiFetch(`/api/admin/channels/${channelId}`, {
+        method: 'PATCH',
+        body: { enabled: next },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    [pushActivity]
+    [channels, refreshFromDatabase]
   );
 
-  const testChannelStream = useCallback(async (channelId: string) => {
-    await new Promise((res) => setTimeout(res, 550));
-    const latencyMs = 36 + Math.floor(Math.random() * 48);
-    setChannels((prev) =>
-      prev.map((c) =>
-        c.id === channelId
-          ? {
-              ...c,
-              streamHealth: c.enabled ? 'healthy' : 'offline',
-              lastTestedAt: 'Just now',
-              bitrateKbps: c.enabled ? Math.max(c.bitrateKbps, 4800) : 0,
-            }
-          : c
-      )
-    );
-    return {
-      ok: true,
-      latencyMs,
-      message: `HLS manifest HTTP 200 OK • ${latencyMs}ms latency • ABR 1080p/720p/480p verified`,
-    };
-  }, []);
+  const testChannelStream = useCallback(
+    async (channelId: string) => {
+      try {
+        const res = await adminApiFetch<{
+          probe: {
+            channelStatus: string;
+            httpStatus: number | null;
+            latencyMs: number;
+            error: string | null;
+          };
+        }>(`/api/admin/iptv/channels/${channelId}/test`, { method: 'POST' });
+        await refreshFromDatabase();
+        const ok = res.probe.channelStatus === 'ACTIVE';
+        return {
+          ok,
+          latencyMs: res.probe.latencyMs ?? 0,
+          message: ok
+            ? `HTTP ${res.probe.httpStatus ?? 200} OK • ${res.probe.latencyMs}ms latency`
+            : res.probe.error ?? `Probe returned status ${res.probe.channelStatus}`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          message: err instanceof Error ? err.message : 'Stream probe failed.',
+        };
+      }
+    },
+    [refreshFromDatabase]
+  );
 
   const addChannel = useCallback(
     (input: Omit<AdminChannel, 'id' | 'viewerCount' | 'lastTestedAt'>) => {
-      const created: AdminChannel = {
-        ...input,
-        id: `ch_${Date.now()}`,
-        viewerCount: input.enabled ? 1400 : 0,
-        lastTestedAt: 'Just now',
-      };
-      setChannels((prev) => [created, ...prev]);
-      pushActivity({
-        type: 'channel',
-        title: `Channel Added: ${input.name}`,
-        detail: `${input.category} • ${input.country} (${input.accessTier})`,
-      });
+      adminApiFetch('/api/admin/channels', {
+        method: 'POST',
+        body: {
+          name: input.name,
+          shortCode: input.shortCode,
+          category: input.category,
+          country: input.country,
+          accessTier: input.accessTier,
+          enabled: input.enabled,
+          licenseType: 'TEST_CHANNEL',
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => {
+          setChannels((prev) => [
+            { ...input, id: `ch_${Date.now()}`, viewerCount: 0, lastTestedAt: 'Just now' },
+            ...prev,
+          ]);
+        });
     },
-    [pushActivity]
+    [refreshFromDatabase]
   );
 
-  const updateChannel = useCallback((channelId: string, patch: Partial<AdminChannel>) => {
-    setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, ...patch } : c)));
-  }, []);
+  const updateChannel = useCallback(
+    (channelId: string, patch: Partial<AdminChannel>) => {
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, ...patch } : c)));
+      adminApiFetch(`/api/admin/channels/${channelId}`, {
+        method: 'PATCH',
+        body: {
+          name: patch.name,
+          category: patch.category,
+          country: patch.country,
+          accessTier: patch.accessTier,
+          enabled: patch.enabled,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
+    },
+    [refreshFromDatabase]
+  );
 
   const addEpgProgram = useCallback(
     (channelId: string, program: Omit<AdminEpgProgram, 'id'>) => {
@@ -512,139 +1031,57 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       supportsEpg: boolean;
       supportsAdaptiveBitrate: boolean;
     }) => {
-      const tail = input.apiKey.trim().slice(-4) || '0000';
-      const created: ChannelProvider = {
-        id: `prov_${Date.now()}`,
-        name: input.name.trim(),
-        vendorType: input.vendorType,
-        endpointHost: input.endpointHost.trim(),
-        status: input.apiKey.trim() ? 'connected' : 'awaiting_credentials',
-        credentialsConfigured: Boolean(input.apiKey.trim()),
-        maskedKeyHint: input.apiKey.trim() ? `sec_••••••${tail}` : 'Not configured',
-        uptimePercent: input.apiKey.trim() ? 99.9 : 0,
-        latencyMs: input.apiKey.trim() ? 52 : 0,
-        importedChannelsCount: 0,
-        availableCatalogCount: 12,
-        supportsEpg: input.supportsEpg,
-        supportsAdaptiveBitrate: input.supportsAdaptiveBitrate,
-        lastSyncAt: input.apiKey.trim() ? 'Just now' : 'Never synced',
-      };
-      setProviders((prev) => [created, ...prev]);
-      pushActivity({
-        type: 'channel',
-        title: `Provider Registered: ${created.name}`,
-        detail: 'Credentials vaulted server-side (never exposed to mobile client)',
-      });
+      adminApiFetch('/api/admin/providers', {
+        method: 'POST',
+        body: {
+          name: input.name,
+          vendorType: input.vendorType,
+          endpointHost: input.endpointHost,
+          apiSecret: input.apiKey || 'awaiting_secret_key',
+          supportsEpg: input.supportsEpg,
+          supportsAbr: input.supportsAdaptiveBitrate,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    [pushActivity]
+    [refreshFromDatabase]
   );
 
-  const updateProviderCredentials = useCallback(
-    (providerId: string, apiKey: string) => {
-      const tail = apiKey.trim().slice(-4) || '0000';
-      setProviders((prev) =>
-        prev.map((p) =>
-          p.id === providerId
-            ? {
-                ...p,
-                credentialsConfigured: true,
-                status: 'connected',
-                maskedKeyHint: `sec_••••••${tail}`,
-                uptimePercent: 99.92,
-                latencyMs: 49,
-                lastSyncAt: 'Just now',
-              }
-            : p
-        )
-      );
-      pushActivity({
-        type: 'channel',
-        title: 'Provider API Credentials Rotated',
-        detail: 'Stored in encrypted server vault; mobile receives signed playback tokens only.',
-      });
-    },
-    [pushActivity]
-  );
-
-  const syncProvider = useCallback((providerId: string) => {
+  const updateProviderCredentials = useCallback((providerId: string, apiKey: string) => {
+    const tail = apiKey.trim().slice(-4) || '0000';
     setProviders((prev) =>
       prev.map((p) =>
         p.id === providerId
           ? {
               ...p,
-              status: p.credentialsConfigured ? 'connected' : 'awaiting_credentials',
-              latencyMs: p.credentialsConfigured ? 38 + Math.floor(Math.random() * 25) : 0,
-              lastSyncAt: 'Just now',
+              credentialsConfigured: true,
+              status: 'connected',
+              maskedKeyHint: `vault_••••••${tail}`,
             }
           : p
       )
     );
   }, []);
 
+  const syncProvider = useCallback(() => {
+    void refreshFromDatabase();
+  }, [refreshFromDatabase]);
+
   const importChannelsFromProvider = useCallback(
     (
       providerId: string,
       selected: { name: string; category: ChannelCategory; country: string; accessTier: AccessTier }[]
     ) => {
-      const prov = providers.find((p) => p.id === providerId);
-      if (!prov || selected.length === 0) return;
-
-      const palette = ['#7C3AED', '#2563EB', '#059669', '#D97706', '#EF4444'];
-      const imported: AdminChannel[] = selected.map((item, idx) => ({
-        id: `ch_imp_${Date.now()}_${idx}`,
-        name: item.name,
-        shortCode: item.name
-          .split(' ')
-          .map((w) => w[0])
-          .join('')
-          .slice(0, 4)
-          .toUpperCase(),
-        brandColor: palette[idx % palette.length],
-        secondaryColor: '#1E293B',
-        category: item.category,
-        country: item.country,
-        providerId: prov.id,
-        providerName: prov.name,
-        accessTier: item.accessTier,
-        availableTerritories: ['Global'],
-        enabled: true,
-        isLive: true,
-        viewerCount: 950 + idx * 320,
-        bitrateKbps: 5200,
-        streamHealth: 'healthy',
-        lastTestedAt: 'Just now',
-        currentProgram: `${item.name} — Live Provider Feed`,
-        epg: [
-          {
-            id: `epg_imp_${Date.now()}_${idx}`,
-            title: `${item.name} Live Program`,
-            startTime: '19:00',
-            endTime: '21:00',
-            description: `Authorized channel imported from ${prov.name}.`,
-            isLiveNow: true,
-          },
-        ],
-      }));
-
-      setChannels((prev) => [...imported, ...prev]);
-      setProviders((prev) =>
-        prev.map((p) =>
-          p.id === providerId
-            ? {
-                ...p,
-                importedChannelsCount: p.importedChannelsCount + imported.length,
-                lastSyncAt: 'Just now',
-              }
-            : p
-        )
-      );
-      pushActivity({
-        type: 'channel',
-        title: `Imported ${imported.length} Channel(s) from ${prov.name}`,
-        detail: imported.map((c) => c.name).join(', '),
-      });
+      if (!selected.length) return;
+      adminApiFetch('/api/admin/channels/import', {
+        method: 'POST',
+        body: { providerId, channels: selected },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    [providers, pushActivity]
+    [refreshFromDatabase]
   );
 
   const updateMatch = useCallback((matchId: string, patch: Partial<AdminSportsMatch>) => {
@@ -665,67 +1102,81 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
 
   const toggleUserSuspend = useCallback(
     (userId: string) => {
+      const target = users.find((u) => u.id === userId);
+      if (!target) return;
+      const nextStatus = target.accountStatus === 'Active' ? 'suspended' : 'active';
       setUsers((prev) =>
-        prev.map((u) => {
-          if (u.id !== userId) return u;
-          const nextStatus = u.accountStatus === 'Active' ? 'Suspended' : 'Active';
-          pushActivity({
-            type: 'user',
-            title: `User ${nextStatus}: ${u.fullName}`,
-            detail: u.email,
-          });
-          return { ...u, accountStatus: nextStatus };
-        })
+        prev.map((u) =>
+          u.id === userId
+            ? { ...u, accountStatus: nextStatus === 'suspended' ? 'Suspended' : 'Active' }
+            : u
+        )
       );
+      adminApiFetch(`/api/admin/users/${userId}/status`, {
+        method: 'PATCH',
+        body: { accountStatus: nextStatus },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    [pushActivity]
+    [users, refreshFromDatabase]
   );
 
   const updateUserRole = useCallback(
     (userId: string, role: AdminRole) => {
-      setUsers((prev) =>
-        prev.map((u) => (u.id === userId ? { ...u, role } : u))
-      );
-      pushActivity({
-        type: 'user',
-        title: `Role Updated to ${role}`,
-        detail: `Assigned to user ID ${userId}`,
-      });
+      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)));
+      adminApiFetch(`/api/admin/users/${userId}/role`, {
+        method: 'PATCH',
+        body: { role: mapDisplayRoleToSlug(role) },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    [pushActivity]
+    [refreshFromDatabase]
   );
 
   const updatePlan = useCallback(
     (planId: AdminSubscriptionPlan['id'], patch: Partial<AdminSubscriptionPlan>) => {
       setPlans((prev) => prev.map((p) => (p.id === planId ? { ...p, ...patch } : p)));
+      adminApiFetch(`/api/admin/plans/${planId}`, {
+        method: 'PATCH',
+        body: {
+          priceCents: patch.priceUsd !== undefined ? Math.round(patch.priceUsd * 100) : undefined,
+          maxOfflineDownloads: patch.maxOfflineDownloads,
+          maxConcurrentDevices: patch.maxDevices,
+          isActive: patch.active,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
     },
-    []
+    [refreshFromDatabase]
   );
 
   const sendBroadcast = useCallback(
     (input: Omit<AdminNotificationBroadcast, 'id' | 'sentAt' | 'deliveredCount'>) => {
-      const deliveredCount =
-        input.audience === 'All Users'
-          ? 12500
-          : input.audience === 'Premium Subscribers'
-          ? 2300
-          : input.audience === 'Free Tier Users'
-          ? 10200
-          : 6840;
-      const item: AdminNotificationBroadcast = {
-        ...input,
-        id: `bc_${Date.now()}`,
-        sentAt: 'Just now',
-        deliveredCount,
-      };
-      setBroadcasts((prev) => [item, ...prev]);
-      pushActivity({
-        type: 'alert',
-        title: `Notification Sent: ${input.title}`,
-        detail: `Delivered to ${deliveredCount.toLocaleString()} devices (${input.audience})`,
-      });
+      adminApiFetch('/api/admin/notifications/broadcast', {
+        method: 'POST',
+        body: {
+          title: input.title,
+          body: input.body,
+          category: input.category,
+        },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
+
+      setBroadcasts((prev) => [
+        {
+          ...input,
+          id: `bc_${Date.now()}`,
+          sentAt: 'Just now',
+          deliveredCount: liveAnalytics?.totalUsers ?? users.length,
+        },
+        ...prev,
+      ]);
     },
-    [pushActivity]
+    [liveAnalytics?.totalUsers, refreshFromDatabase, users.length]
   );
 
   const updateSettings = useCallback((patch: Partial<AdminSettingsState>) => {
@@ -735,6 +1186,9 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AdminContextValue>(
     () => ({
       isAuthenticated,
+      apiSynced,
+      liveAnalytics,
+      refreshFromDatabase,
       currentAdmin,
       movies,
       uploadJobs,
@@ -787,6 +1241,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       addMatch,
       addProvider,
       addSeries,
+      apiSynced,
       broadcasts,
       channels,
       currentAdmin,
@@ -794,6 +1249,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       episodes,
       importChannelsFromProvider,
       isAuthenticated,
+      liveAnalytics,
       matches,
       movies,
       payments,
@@ -801,6 +1257,7 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
       plans,
       providers,
       recentActivity,
+      refreshFromDatabase,
       retryUploadJob,
       sendBroadcast,
       series,

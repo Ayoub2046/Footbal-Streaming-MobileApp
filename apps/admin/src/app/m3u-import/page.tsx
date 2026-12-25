@@ -452,7 +452,11 @@ export default function M3uImportAndHealthPage() {
                   </td>
                   <td className="py-3 px-4">
                     <StatusBadge
-                      label={ch.sourceType === 'IPTV_ORG_DEV' ? 'IPTV-ORG DEV' : 'LICENSED'}
+                      label={
+                        ch.sourceType === 'IPTV_ORG_DEV'
+                          ? 'TEST CHANNEL'
+                          : 'LICENSED CHANNEL'
+                      }
                       tone={ch.sourceType === 'IPTV_ORG_DEV' ? 'warning' : 'info'}
                     />
                   </td>

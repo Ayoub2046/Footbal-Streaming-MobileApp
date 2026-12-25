@@ -3,10 +3,12 @@
 import {
   Activity,
   Crown,
+  Database,
   Download,
   Film,
   PlayCircle,
   Radio,
+  RefreshCw,
   Tv,
   Users,
 } from 'lucide-react';
@@ -20,33 +22,75 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { useAdmin } from '@/state/AdminContext';
 
 export default function AdminDashboardPage() {
-  const { movies, channels, users, recentActivity, plans } = useAdmin();
+  const {
+    movies,
+    channels,
+    users,
+    recentActivity,
+    liveAnalytics,
+    apiSynced,
+    refreshFromDatabase,
+  } = useAdmin();
 
-  const extraMovies = Math.max(0, movies.length - 6);
-  const activeChannelsCount = channels.filter((c) => c.enabled).length;
-  const totalDownloads = movies.reduce((sum, m) => sum + m.downloadsCount, 0);
-  const totalMonthlyRev = plans.reduce((sum, p) => sum + p.monthlyRevenueUsd, 0);
-  const suspendedCount = users.filter((u) => u.accountStatus === 'Suspended').length;
+  const totalUsers = liveAnalytics?.totalUsers ?? users.length;
+  const activeUsers =
+    liveAnalytics?.activeUsers ??
+    users.filter((u) => u.accountStatus === 'Active').length;
+  const verifiedUsers = liveAnalytics?.verifiedUsers ?? activeUsers;
+  const activeChannelsCount =
+    liveAnalytics?.activeChannels ?? channels.filter((c) => c.enabled).length;
+  const totalChannelsCount = liveAnalytics?.totalChannels ?? channels.length;
+  const totalMoviesCount = liveAnalytics?.totalMovies ?? movies.length;
+  const freeMoviesCount =
+    liveAnalytics?.freeMovies ??
+    movies.filter((m) => m.accessTier === 'FREE').length;
+  const activeSubscriptions =
+    liveAnalytics?.activeSubscriptions ??
+    users.filter((u) => u.subscriptionTier !== 'Free').length;
+  const expiredSubscriptions = liveAnalytics?.expiredSubscriptions ?? 0;
+  const totalDownloads =
+    liveAnalytics?.totalDownloads ??
+    movies.reduce((sum, m) => sum + m.downloadsCount, 0);
+  const verifiedRevenueUsd = liveAnalytics?.verifiedRevenueUsd ?? 0;
 
   return (
     <div className="space-y-6">
       {/* Page Title */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-extrabold text-white tracking-tight">
-            Dashboard
-          </h1>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-extrabold text-white tracking-tight">
+              Dashboard
+            </h1>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                apiSynced
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              <Database className="w-3 h-3" />
+              {apiSynced ? 'Supabase PostgreSQL Live' : 'Reconnecting to API...'}
+            </span>
+          </div>
           <p className="text-sm text-slate-400 mt-0.5">
-            Real-time overview of SomStream Live TV, Free &amp; Premium Cinema, Sports, and Users
+            Live database metrics for SomStream Users, Live TV, Movies, Series, and Subscriptions
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={() => refreshFromDatabase()}
+            className="px-3.5 py-2 rounded-xl bg-[#171D35] border border-white/10 text-xs font-semibold text-slate-200 hover:border-violet-500/50 transition flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Sync DB
+          </button>
           <Link
-            href="/channels"
+            href="/m3u-import"
             className="px-3.5 py-2 rounded-xl bg-[#171D35] border border-white/10 text-xs font-semibold text-slate-200 hover:border-violet-500/50 transition"
           >
-            Manage Channels
+            Playlists &amp; M3U
           </Link>
           <Link
             href="/uploads"
@@ -57,43 +101,43 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Top 4 KPI Stat Cards (Matching Visual Reference) */}
+      {/* Top 4 KPI Stat Cards — 100% Real Database Statistics (No Fake Numbers) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
-          label="Total Users"
-          value="12.5K"
-          trend="12%"
-          subtitle={`${12500 - suspendedCount} active`}
+          label="Registered Users"
+          value={totalUsers.toLocaleString()}
+          trend={`${verifiedUsers} verified`}
+          subtitle={`${activeUsers} active in Supabase`}
           icon={<Users className="w-6 h-6 text-violet-300" />}
           accentBg="bg-violet-600/20 border border-violet-500/35"
         />
         <StatCard
-          label="Live Channels"
-          value={`${242 + activeChannelsCount}`}
-          trend="8%"
-          subtitle={`${activeChannelsCount} active in catalog`}
+          label="Live TV Channels"
+          value={activeChannelsCount.toLocaleString()}
+          trend={`${totalChannelsCount} total`}
+          subtitle={`${liveAnalytics?.licensedChannels ?? 0} licensed • ${liveAnalytics?.testChannels ?? 0} test`}
           icon={<Tv className="w-6 h-6 text-emerald-300" />}
           accentBg="bg-emerald-500/20 border border-emerald-500/35"
         />
         <StatCard
-          label="Movies"
-          value={extraMovies > 0 ? `${(1800 + extraMovies).toLocaleString()}` : '1.8K'}
-          trend="15%"
-          subtitle={`${movies.filter((m) => m.accessTier === 'FREE').length} free featured`}
+          label="Movies & Series"
+          value={totalMoviesCount.toLocaleString()}
+          trend={`${liveAnalytics?.totalSeries ?? 0} series`}
+          subtitle={`${freeMoviesCount} FREE movies published`}
           icon={<Film className="w-6 h-6 text-sky-300" />}
           accentBg="bg-blue-500/20 border border-blue-500/35"
         />
         <StatCard
-          label="Premium Users"
-          value="2.3K"
-          trend="18%"
-          subtitle={`$${totalMonthlyRev.toLocaleString()}/mo MRR`}
+          label="Active Subscriptions"
+          value={activeSubscriptions.toLocaleString()}
+          trend={`${expiredSubscriptions} expired`}
+          subtitle={`$${verifiedRevenueUsd.toFixed(2)} verified revenue`}
           icon={<Crown className="w-6 h-6 text-amber-300" />}
           accentBg="bg-amber-500/20 border border-amber-500/35"
         />
       </div>
 
-      {/* Main Chart + Upload Movie Dropzone Row (Matching Visual Reference) */}
+      {/* Main Chart + Upload Movie Dropzone Row */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <div className="xl:col-span-2">
           <ActivityChart />
@@ -103,7 +147,7 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Secondary Pulse Row: Downloads, Live Stream Activity & Recent Events */}
+      {/* Secondary Pulse Row: Live Channels, Movies, Recent Registrations & Audit */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Live Channel Monitor */}
         <div className="rounded-2xl bg-[#171D35] border border-white/[0.08] p-5">
@@ -172,7 +216,7 @@ export default function AdminDashboardPage() {
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <PlayCircle className="w-4 h-4 text-violet-400" />
-              Recent Movies &amp; Free Releases
+              Database Movies &amp; Free Releases
             </h2>
             <Link href="/movies" className="text-xs font-semibold text-violet-400 hover:text-violet-300">
               Catalog →
@@ -227,15 +271,15 @@ export default function AdminDashboardPage() {
           </div>
         </div>
 
-        {/* Recent Activity Log */}
+        {/* Recent Audit & Platform Activity */}
         <div className="rounded-2xl bg-[#171D35] border border-white/[0.08] p-5">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <Activity className="w-4 h-4 text-sky-400" />
-              Recent Platform Activity
+              Recent Database Activity
             </h2>
-            <Link href="/analytics" className="text-xs font-semibold text-violet-400 hover:text-violet-300">
-              Analytics →
+            <Link href="/audit-logs" className="text-xs font-semibold text-violet-400 hover:text-violet-300">
+              Audit Logs →
             </Link>
           </div>
 

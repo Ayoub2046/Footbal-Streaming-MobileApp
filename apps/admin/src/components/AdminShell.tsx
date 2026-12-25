@@ -13,6 +13,7 @@ import {
   ListVideo,
   LogOut,
   Menu,
+  MessageSquare,
   Radio,
   Search,
   Server,
@@ -56,6 +57,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'EVC Merchant', href: '/evc-settings', icon: Smartphone },
   { label: 'Analytics', href: '/analytics', icon: BarChart3 },
   { label: 'Notifications', href: '/notifications', icon: Bell },
+  { label: 'SMS Logs', href: '/sms-logs', icon: MessageSquare },
   { label: 'Audit Logs', href: '/audit-logs', icon: ShieldCheck },
   { label: 'Settings', href: '/settings', icon: Settings },
 ];

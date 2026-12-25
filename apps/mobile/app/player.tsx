@@ -82,6 +82,9 @@ export default function VideoPlayerScreen() {
   const {
     isAuthenticated,
     backendConnected,
+    movies,
+    seriesList,
+    liveChannels,
     downloads,
     isFavorite,
     toggleFavorite,
@@ -111,7 +114,7 @@ export default function VideoPlayerScreen() {
 
   const resolvedContent = useMemo(() => {
     if (type === 'channel') {
-      const ch = MOCK_CHANNELS.find((c) => c.id === id);
+      const ch = liveChannels.find((c) => c.id === id) ?? MOCK_CHANNELS.find((c) => c.id === id);
       if (ch) {
         return {
           title: paramTitle || ch.name,
@@ -148,8 +151,10 @@ export default function VideoPlayerScreen() {
     }
     if (type === 'episode') {
       const ser =
+        seriesList.find((s) => s.id === seriesId) ??
+        seriesList.find((s) => s.seasons.some((sn) => sn.episodes.some((e) => e.id === id))) ??
         MOCK_SERIES.find((s) => s.id === seriesId) ??
-        MOCK_SERIES.find((s) => s.seasons.some((sn) => sn.episodes.some((e) => e.id === id))) ??
+        seriesList[0] ??
         MOCK_SERIES[0];
       const allEps = ser.seasons.flatMap((s) => s.episodes);
       const epIdx = Math.max(
@@ -186,7 +191,8 @@ export default function VideoPlayerScreen() {
         nextEpisode: null,
       };
     }
-    const mov = MOCK_MOVIES.find((m) => m.id === id) ?? MOCK_MOVIES[0];
+    const mov =
+      movies.find((m) => m.id === id) ?? MOCK_MOVIES.find((m) => m.id === id) ?? movies[0] ?? MOCK_MOVIES[0];
     const offlineLocalUri =
       isOfflineMode &&
       offlineDownloadRecord?.localProtectedUri &&

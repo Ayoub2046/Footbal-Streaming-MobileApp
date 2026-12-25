@@ -22,15 +22,16 @@ export default function LoginScreen() {
   const { signIn } = useApp();
   const { colors } = useAppTheme();
 
-  const [email, setEmail] = useState(__DEV__ ? 'ayuob@somstream.demo' : '');
+  const [identifier, setIdentifier] = useState(__DEV__ ? 'ayuob@somstream.demo' : '');
   const [password, setPassword] = useState(__DEV__ ? 'Stream123!' : '');
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const handleSignIn = async () => {
-    if (!email.trim() || !email.includes('@')) {
-      setErrorMsg('Please enter a valid email address.');
+    const clean = identifier.trim();
+    if (!clean || clean.length < 4) {
+      setErrorMsg('Please enter your registered email address or phone number (+252...).');
       return;
     }
     if (!password.trim() || password.length < 4) {
@@ -40,7 +41,7 @@ export default function LoginScreen() {
 
     setErrorMsg('');
     setLoading(true);
-    const result = await signIn(email, password);
+    const result = await signIn(clean, password);
     setLoading(false);
     if (!result.ok) {
       setErrorMsg(result.error ?? 'Unable to sign in.');
@@ -72,18 +73,18 @@ export default function LoginScreen() {
           <View style={styles.headingBlock}>
             <Text style={[styles.title, { color: colors.text }]}>Welcome Back!</Text>
             <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-              Sign in to continue
+              Sign in with Email or Phone Number
             </Text>
           </View>
 
           <View style={styles.form}>
             <GlassInput
-              iconName="mail-outline"
-              placeholder="Email Address"
+              iconName="person-circle-outline"
+              placeholder="Email or Phone (+25261...)"
               keyboardType="email-address"
               autoCapitalize="none"
-              value={email}
-              onChangeText={setEmail}
+              value={identifier}
+              onChangeText={setIdentifier}
             />
 
             <GlassInput

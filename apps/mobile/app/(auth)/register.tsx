@@ -24,6 +24,7 @@ export default function RegisterScreen() {
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('+252');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [agreedTerms, setAgreedTerms] = useState(true);
@@ -37,6 +38,11 @@ export default function RegisterScreen() {
     }
     if (!email.trim() || !email.includes('@')) {
       setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    const cleanPhone = phoneNumber.trim();
+    if (cleanPhone.replace(/[^0-9]/g, '').length < 8) {
+      setErrorMsg('Please enter a valid Somali (+252...) or international phone number.');
       return;
     }
     if (password.length < 6) {
@@ -54,7 +60,7 @@ export default function RegisterScreen() {
 
     setErrorMsg('');
     setLoading(true);
-    const result = await register(fullName, email, password);
+    const result = await register(fullName, email, cleanPhone, password);
     setLoading(false);
     if (!result.ok) {
       setErrorMsg(result.error ?? 'Registration failed.');
@@ -62,7 +68,14 @@ export default function RegisterScreen() {
     }
     router.push({
       pathname: '/(auth)/verify-email',
-      params: { email, flow: 'register' },
+      params: {
+        phoneNumber: result.phoneNumber ?? cleanPhone,
+        maskedPhone: result.maskedPhone ?? cleanPhone,
+        email,
+        flow: 'register',
+        password,
+        ...(__DEV__ && result.testModeOtpCode ? { devOtp: result.testModeOtpCode } : {}),
+      },
     });
   };
 
@@ -86,7 +99,7 @@ export default function RegisterScreen() {
           <View style={styles.headingBlock}>
             <Text style={[styles.title, { color: colors.text }]}>Create Account</Text>
             <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-              Join our community today
+              Register with email and verify your phone via SMS OTP
             </Text>
           </View>
 
@@ -105,6 +118,15 @@ export default function RegisterScreen() {
               autoCapitalize="none"
               value={email}
               onChangeText={setEmail}
+            />
+
+            <GlassInput
+              iconName="call-outline"
+              placeholder="Phone Number (+252615000000)"
+              keyboardType="phone-pad"
+              autoCapitalize="none"
+              value={phoneNumber}
+              onChangeText={setPhoneNumber}
             />
 
             <GlassInput
@@ -151,7 +173,7 @@ export default function RegisterScreen() {
             ) : null}
 
             <GradientButton
-              title="Create Account"
+              title="Create Account & Send SMS OTP"
               onPress={handleCreateAccount}
               loading={loading}
               style={styles.submitBtn}
@@ -202,12 +224,13 @@ const styles = StyleSheet.create({
     letterSpacing: -0.4,
   },
   subtitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '500',
+    textAlign: 'center',
   },
   form: {
-    gap: 13,
-    marginTop: 18,
+    gap: 12,
+    marginTop: 16,
   },
   termsRow: {
     flexDirection: 'row',
@@ -243,7 +266,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 24,
+    marginTop: 22,
   },
   footerText: {
     fontSize: 14,

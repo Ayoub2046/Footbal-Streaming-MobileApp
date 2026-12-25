@@ -16,10 +16,10 @@ import { RADII } from '@/src/theme/tokens';
 export default function SeriesDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { isFavorite, toggleFavorite } = useApp();
+  const { seriesList, isFavorite, toggleFavorite } = useApp();
   const { colors } = useAppTheme();
 
-  const series = MOCK_SERIES.find((s) => s.id === id);
+  const series = seriesList.find((s) => s.id === id) ?? MOCK_SERIES.find((s) => s.id === id);
   const [selectedSeasonNum, setSelectedSeasonNum] = useState(1);
 
   if (!series) {

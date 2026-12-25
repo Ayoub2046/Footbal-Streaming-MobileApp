@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { APP_IMAGES, SAFE_SAMPLE_STREAMS } from '../data/assets';
 import {
   MOCK_CHANNELS,
   MOCK_INITIAL_DOWNLOADS,
@@ -9,7 +10,7 @@ import {
   MOCK_WATCH_HISTORY,
 } from '../data/mockData';
 import { AppLanguage, getCopy } from '../i18n/translations';
-import { API_ENDPOINTS, apiClient, AuthResponsePayload } from '../services/api/client';
+import { API_ENDPOINTS, apiClient, BackendUserProfile } from '../services/api/client';
 import {
   checkOfflineDownloadEntitlement,
   createProtectedDownloadRecord,
@@ -30,9 +31,11 @@ import {
 } from '../services/storage/secureStorage';
 import { AppThemeProvider } from '../theme/ThemeContext';
 import {
+  Channel,
   DownloadItem,
   Movie,
   NotificationItem,
+  Series,
   UserProfile,
   WatchHistoryEntry,
 } from '../types/domain';
@@ -68,6 +71,10 @@ const DEFAULT_SETTINGS: AppSettings = {
 export interface AuthActionResult {
   ok: boolean;
   error?: string;
+  requiresPhoneVerification?: boolean;
+  phoneNumber?: string;
+  maskedPhone?: string;
+  testModeOtpCode?: string;
 }
 
 interface AppContextValue {
@@ -75,6 +82,11 @@ interface AppContextValue {
   backendConnected: boolean;
   hasSeenOnboarding: boolean;
   user: UserProfile;
+  movies: Movie[];
+  seriesList: Series[];
+  liveChannels: Channel[];
+  catalogLoading: boolean;
+  refreshCatalog: () => Promise<void>;
   settings: AppSettings;
   copy: ReturnType<typeof getCopy>;
   downloads: DownloadItem[];
@@ -90,8 +102,18 @@ interface AppContextValue {
   usedStorageMb: number;
   availableStorageMb: number;
   completeOnboarding: () => void;
-  signIn: (email: string, password: string) => Promise<AuthActionResult>;
-  register: (fullName: string, email: string, password: string) => Promise<AuthActionResult>;
+  signIn: (identifier: string, password: string) => Promise<AuthActionResult>;
+  register: (
+    fullName: string,
+    email: string,
+    phoneNumber: string,
+    password: string
+  ) => Promise<AuthActionResult>;
+  verifyPhoneOtp: (
+    phoneNumber: string,
+    otpCode: string,
+    password?: string
+  ) => Promise<AuthActionResult>;
   refreshUserFromBackend: () => Promise<void>;
   logout: () => Promise<void>;
   updateUserProfile: (patch: Partial<Pick<UserProfile, 'fullName' | 'username' | 'email'>>) => void;
@@ -128,7 +150,7 @@ function mapPlanCodeToTier(code?: string): UserProfile['subscriptionTier'] {
 }
 
 function mapBackendUserToProfile(
-  backendUser: AuthResponsePayload['user'],
+  backendUser: BackendUserProfile,
   prev: UserProfile
 ): UserProfile {
   const tier = mapPlanCodeToTier(backendUser.subscription?.planCode);
@@ -155,9 +177,124 @@ function mapBackendUserToProfile(
     fullName: backendUser.fullName || prev.fullName,
     username: backendUser.username || prev.username,
     email: backendUser.email || prev.email,
+    phoneNumber: backendUser.phoneNumber ?? prev.phoneNumber,
+    phoneVerified: backendUser.phoneVerified ?? prev.phoneVerified,
     subscriptionTier: tier,
     subscriptionStatus,
     subscriptionExpiresAt: expiresLabel,
+  };
+}
+
+function resolveRemoteOrFallbackPoster(url?: string) {
+  if (!url) return APP_IMAGES.posterMogadishu;
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return { uri: url };
+  }
+  if (url.includes('desert')) return APP_IMAGES.posterDesert;
+  if (url.includes('horizon')) return APP_IMAGES.posterHorizon;
+  if (url.includes('stadium')) return APP_IMAGES.welcomeStadium;
+  return APP_IMAGES.posterMogadishu;
+}
+
+function mapApiMovieToDomain(raw: any): Movie {
+  const durationMins = Number(raw.durationMinutes ?? 100);
+  const hrs = Math.floor(durationMins / 60);
+  const mins = durationMins % 60;
+  return {
+    id: String(raw.id),
+    title: String(raw.title ?? 'SomStream Movie'),
+    description: String(raw.description ?? ''),
+    poster: resolveRemoteOrFallbackPoster(raw.posterUrl),
+    backdrop: resolveRemoteOrFallbackPoster(raw.backdropUrl ?? raw.posterUrl),
+    genre: String(raw.genre ?? raw.genres?.[0] ?? 'Drama'),
+    genres: Array.isArray(raw.genres) && raw.genres.length ? raw.genres : ['Drama'],
+    releaseYear: Number(raw.releaseYear ?? 2026),
+    durationMinutes: durationMins,
+    durationLabel: hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`,
+    rating: Number(raw.rating ?? 4.6),
+    language: String(raw.language ?? 'Somali / English'),
+    subtitles: Array.isArray(raw.subtitles) ? raw.subtitles : ['English', 'Somali'],
+    accessTier: raw.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
+    isFreeFeatured: raw.accessTier === 'FREE',
+    fileSizeMb: Number(raw.fileSizeMb ?? 320),
+    trailerUrl: String(raw.trailerUrl ?? SAFE_SAMPLE_STREAMS.forBiggerBlazes),
+    streamUrl: String(raw.streamUrl ?? SAFE_SAMPLE_STREAMS.bigBuckBunny),
+    uploadedByAdmin: true,
+    accessRules: {
+      freeOnline: Boolean(raw.freeOnlineAllowed ?? raw.accessTier === 'FREE'),
+      freeOfflineDownload: Boolean(raw.freeOfflineDownloadAllowed ?? raw.accessTier === 'FREE'),
+      premiumOnline: Boolean(raw.premiumOnlineAllowed ?? true),
+      premiumOfflineDownload: Boolean(raw.premiumOfflineDownloadAllowed ?? true),
+      downloadExpirationDays: raw.downloadExpirationDays ?? 30,
+      availableTerritories: Array.isArray(raw.availableTerritories)
+        ? raw.availableTerritories
+        : ['Global'],
+      availableFrom: String(raw.availableFrom ?? '2026-01-01'),
+      availableUntil: raw.availableUntil ?? undefined,
+      drmProtected: Boolean(raw.drmProtected),
+    },
+    isMockData: false,
+  };
+}
+
+function mapApiSeriesToDomain(raw: any): Series {
+  const seasons = Array.isArray(raw.seasons)
+    ? raw.seasons.map((sn: any) => ({
+        seasonNumber: Number(sn.seasonNumber ?? 1),
+        title: String(sn.title ?? `Season ${sn.seasonNumber ?? 1}`),
+        episodes: Array.isArray(sn.episodes)
+          ? sn.episodes.map((ep: any) => ({
+              id: String(ep.id),
+              seriesId: String(raw.id),
+              seasonNumber: Number(sn.seasonNumber ?? 1),
+              episodeNumber: Number(ep.episodeNumber ?? 1),
+              title: String(ep.title ?? 'Episode'),
+              description: String(ep.description ?? ''),
+              durationLabel: `${Number(ep.durationMinutes ?? 45)}m`,
+              thumbnail: resolveRemoteOrFallbackPoster(ep.thumbnailUrl ?? raw.posterUrl),
+              streamUrl: String(ep.streamUrl ?? SAFE_SAMPLE_STREAMS.bigBuckBunny),
+            }))
+          : [],
+      }))
+    : [];
+  return {
+    id: String(raw.id),
+    title: String(raw.title ?? 'SomStream Series'),
+    description: String(raw.description ?? ''),
+    poster: resolveRemoteOrFallbackPoster(raw.posterUrl),
+    backdrop: resolveRemoteOrFallbackPoster(raw.backdropUrl ?? raw.posterUrl),
+    genre: String(raw.genre ?? raw.genres?.[0] ?? 'Drama'),
+    genres: Array.isArray(raw.genres) && raw.genres.length ? raw.genres : ['Drama'],
+    releaseYear: Number(raw.releaseYear ?? 2026),
+    rating: Number(raw.rating ?? 4.7),
+    accessTier: raw.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
+    seasonsCount: Math.max(1, seasons.length),
+    seasons,
+    isMockData: false,
+  };
+}
+
+function mapApiChannelToDomain(raw: any): Channel {
+  const validCats = new Set(['Sports', 'News', 'Entertainment', 'Kids', 'Documentary']);
+  const category = validCats.has(raw.category) ? raw.category : 'Entertainment';
+  return {
+    id: String(raw.id),
+    name: String(raw.name ?? 'Live TV'),
+    shortCode: String(raw.shortCode ?? 'TV'),
+    brandColor: String(raw.brandColor ?? '#7C3AED'),
+    secondaryColor: String(raw.secondaryColor ?? '#2563EB'),
+    category,
+    country: String(raw.country ?? 'Somalia'),
+    language: String(raw.language ?? 'Somali'),
+    isLive: raw.isLive !== false,
+    viewerCountLabel: raw.viewerCount ? `${raw.viewerCount}` : 'LIVE',
+    providerId: String(raw.providerId ?? 'supabase'),
+    streamUrl: String(raw.streamUrl ?? SAFE_SAMPLE_STREAMS.bigBuckBunny),
+    currentProgram: String(raw.currentProgram ?? `${raw.name} — Live`),
+    epg: Array.isArray(raw.epg) ? raw.epg : [],
+    accessTier: raw.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
+    sourceType: raw.sourceType === 'IPTV_ORG_DEV' ? 'IPTV_ORG_DEV' : 'LICENSED_PROVIDER',
+    isMockData: false,
   };
 }
 
@@ -177,6 +314,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [backendConnected, setBackendConnected] = useState(false);
   const [hasSeenOnboarding, setHasSeenOnboarding] = useState(false);
   const [user, setUser] = useState<UserProfile>(MOCK_USER);
+  const [movies, setMovies] = useState<Movie[]>(MOCK_MOVIES);
+  const [seriesList, setSeriesList] = useState<Series[]>(MOCK_SERIES);
+  const [liveChannels, setLiveChannels] = useState<Channel[]>(MOCK_CHANNELS);
+  const [catalogLoading, setCatalogLoading] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [downloads, setDownloads] = useState<DownloadItem[]>(MOCK_INITIAL_DOWNLOADS);
   const [deviceFreeStorageMb, setDeviceFreeStorageMb] = useState<number | null>(null);
@@ -200,6 +341,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [reminderMatchIds, setReminderMatchIds] = useState<string[]>(['match_eng_1']);
 
   const hydratedDownloadsRef = useRef(false);
+
+  const refreshCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    try {
+      const [movRes, serRes, chRes] = await Promise.all([
+        apiClient.fetchMovies().catch(() => null),
+        apiClient.fetchSeries().catch(() => null),
+        apiClient.fetchLiveChannels().catch(() => null),
+      ]);
+      if (movRes && Array.isArray(movRes.items) && movRes.items.length > 0) {
+        setMovies(movRes.items.map(mapApiMovieToDomain));
+      }
+      if (serRes && Array.isArray(serRes.items) && serRes.items.length > 0) {
+        setSeriesList(serRes.items.map(mapApiSeriesToDomain));
+      }
+      if (chRes && Array.isArray(chRes.items) && chRes.items.length > 0) {
+        setLiveChannels(chRes.items.map(mapApiChannelToDomain));
+      }
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
 
   const refreshUserFromBackend = useCallback(async () => {
     try {
@@ -246,11 +409,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (active && token && !token.startsWith('mock_')) {
         await refreshUserFromBackend();
       }
+      if (active) {
+        await refreshCatalog();
+      }
     })();
     return () => {
       active = false;
     };
-  }, [refreshUserFromBackend]);
+  }, [refreshCatalog, refreshUserFromBackend]);
 
   // Persist offline downloads metadata across app restarts
   useEffect(() => {
@@ -327,37 +493,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (
       fullName: string,
       email: string,
+      phoneNumber: string,
       password: string
     ): Promise<AuthActionResult> => {
       const cleanName = fullName.trim() || 'SomStream Member';
       const cleanEmail = email.trim();
+      const cleanPhone = phoneNumber.trim();
       try {
-        const res = await apiClient.register(cleanName, cleanEmail, password);
+        const res = await apiClient.register(cleanName, cleanEmail, cleanPhone, password);
         setUser((prev) => mapBackendUserToProfile(res.user, prev));
-        setIsAuthenticated(true);
         setBackendConnected(true);
-        return { ok: true };
+        return {
+          ok: true,
+          requiresPhoneVerification: res.requiresPhoneVerification,
+          phoneNumber: res.phoneNumber,
+          maskedPhone: res.maskedPhone,
+          testModeOtpCode: res.testModeOtpCode,
+        };
       } catch (err) {
         if (__DEV__ && isNetworkFailure(err)) {
-          await saveSecureToken('mock_dev_session_token');
           const handle = '@' + cleanName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
           setUser((prev) => ({
             ...prev,
             fullName: cleanName,
             email: cleanEmail || prev.email,
+            phoneNumber: cleanPhone,
             username: handle || prev.username,
             subscriptionTier: 'Free',
             subscriptionStatus: 'Free Tier',
             subscriptionExpiresAt: undefined,
           }));
-          setIsAuthenticated(true);
           setBackendConnected(false);
-          return { ok: true };
+          return {
+            ok: true,
+            requiresPhoneVerification: true,
+            phoneNumber: cleanPhone,
+            maskedPhone: cleanPhone,
+          };
         }
         const message =
           err instanceof Error
             ? err.message
             : 'Unable to create your account right now. Please try again.';
+        return { ok: false, error: message };
+      }
+    },
+    []
+  );
+
+  const verifyPhoneOtp = useCallback(
+    async (
+      phoneNumber: string,
+      otpCode: string,
+      password?: string
+    ): Promise<AuthActionResult> => {
+      try {
+        const res = await apiClient.verifyPhoneOtp(phoneNumber, otpCode, password);
+        setUser((prev) => mapBackendUserToProfile(res.user, prev));
+        setIsAuthenticated(true);
+        setBackendConnected(true);
+        return { ok: true };
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Invalid or expired verification code.';
         return { ok: false, error: message };
       }
     },
@@ -399,7 +599,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         apiClient
           .request(API_ENDPOINTS.userFavoritesToggle, {
             method: 'POST',
-            body: JSON.stringify({ contentType: type, contentId: id }),
+            body: JSON.stringify({ itemType: type, itemId: id }),
           })
           .catch(() => {});
       }
@@ -771,6 +971,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       backendConnected,
       hasSeenOnboarding,
       user,
+      movies,
+      seriesList,
+      liveChannels,
+      catalogLoading,
+      refreshCatalog,
       settings,
       copy,
       downloads,
@@ -788,6 +993,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       completeOnboarding,
       signIn,
       register,
+      verifyPhoneOtp,
       refreshUserFromBackend,
       logout,
       updateUserProfile,
@@ -816,6 +1022,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       availableStorageMb,
       backendConnected,
       cancelDownload,
+      catalogLoading,
       clearAllDownloads,
       clearExpiredDownloads,
       clearRecentSearches,
@@ -831,19 +1038,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       hasSeenOnboarding,
       isAuthenticated,
       isFavorite,
+      liveChannels,
       logout,
       markAllNotificationsRead,
       markNotificationRead,
+      movies,
       notifications,
       pauseDownload,
       recentSearches,
       recordWatchHistory,
+      refreshCatalog,
       refreshUserFromBackend,
       register,
       reminderMatchIds,
       removeRecentSearch,
       renewDownload,
       resumeDownload,
+      seriesList,
       settings,
       signIn,
       startMovieDownload,
@@ -854,6 +1065,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateUserProfile,
       usedStorageMb,
       user,
+      verifyPhoneOtp,
       watchHistory,
     ]
   );

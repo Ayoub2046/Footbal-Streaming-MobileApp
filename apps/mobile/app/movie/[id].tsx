@@ -21,6 +21,7 @@ export default function MovieDetailScreen() {
   const router = useRouter();
   const {
     user,
+    movies,
     downloads,
     isFavorite,
     toggleFavorite,
@@ -31,7 +32,7 @@ export default function MovieDetailScreen() {
   const { colors } = useAppTheme();
   const [feedback, setFeedback] = useState<string>('');
 
-  const movie = MOCK_MOVIES.find((m) => m.id === id);
+  const movie = movies.find((m) => m.id === id) ?? MOCK_MOVIES.find((m) => m.id === id);
 
   if (!movie) {
     return (
@@ -39,7 +40,7 @@ export default function MovieDetailScreen() {
         <EmptyState
           iconName="film-outline"
           title="Movie Not Found"
-          description="This title could not be located in the SomStream mock catalog."
+          description="This title could not be located in the SomStream catalog."
           actionLabel="Browse Movies"
           onActionPress={() => router.replace('/(tabs)/movies')}
         />
@@ -50,7 +51,7 @@ export default function MovieDetailScreen() {
   const fav = isFavorite('movie', movie.id);
   const downloadRecord = downloads.find((d) => d.movieId === movie.id);
   const entitlement = checkOfflineDownloadEntitlement(movie, user);
-  const similarMovies = MOCK_MOVIES.filter((m) => m.id !== movie.id).slice(0, 5);
+  const similarMovies = movies.filter((m) => m.id !== movie.id).slice(0, 5);
 
   const handleDownloadPress = () => {
     if (downloadRecord?.status === 'completed') {

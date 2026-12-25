@@ -12,7 +12,7 @@ import {
  * SomStream Production Backend API Client.
  * - Production/Release uses EXPO_PUBLIC_API_URL (HTTPS).
  * - Local Dev defaults to http://10.0.2.2:4000 on Android emulator or http://127.0.0.1:4000 on iOS/Web.
- * - Never embeds admin secrets, Supabase service_role keys, or provider API keys.
+ * - Never embeds admin secrets, Supabase secret/service_role keys, SMS keys, or EVC secrets.
  */
 function resolveDefaultApiUrl(): string {
   const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
@@ -29,6 +29,8 @@ export const API_ENDPOINTS = {
   health: '/api/health',
   login: '/api/auth/login',
   register: '/api/auth/register',
+  verifyPhoneOtp: '/api/auth/verify-phone-otp',
+  resendPhoneOtp: '/api/auth/resend-phone-otp',
   refresh: '/api/auth/refresh',
   logout: '/api/auth/logout',
   forgotPassword: '/api/auth/forgot-password',
@@ -42,8 +44,10 @@ export const API_ENDPOINTS = {
   sportsMatches: '/api/sports/matches',
   currentUser: '/api/users/me',
   userDownloads: '/api/users/me/downloads',
+  userFavorites: '/api/users/me/favorites',
   userFavoritesToggle: '/api/users/me/favorites/toggle',
   userWatchHistory: '/api/users/me/watch-history',
+  userNotifications: '/api/users/me/notifications',
   userPayments: '/api/users/me/payments',
   authorizePlayback: '/api/playback/authorize',
   authorizeDownload: '/api/downloads/authorize',
@@ -52,24 +56,47 @@ export const API_ENDPOINTS = {
   evcStatus: (ref: string) => `/api/payments/evc/status/${encodeURIComponent(ref)}`,
 } as const;
 
+export interface BackendUserProfile {
+  id: string;
+  fullName: string;
+  username: string;
+  email: string;
+  phoneNumber?: string | null;
+  phoneVerified?: boolean;
+  role: string;
+  countryCode: string;
+  subscription?: {
+    planCode: string;
+    planName: string;
+    status: string;
+    expiresAt: string | null;
+  };
+}
+
 export interface AuthResponsePayload {
   accessToken: string;
   refreshToken: string;
   tokenType: string;
-  user: {
-    id: string;
-    fullName: string;
-    username: string;
-    email: string;
-    role: string;
-    countryCode: string;
-    subscription?: {
-      planCode: string;
-      planName: string;
-      status: string;
-      expiresAt: string | null;
-    };
-  };
+  user: BackendUserProfile;
+}
+
+export interface RegisterOtpResponsePayload {
+  requiresPhoneVerification: boolean;
+  phoneNumber: string;
+  maskedPhone: string;
+  otpExpiresInSeconds: number;
+  smsDeliveryStatus: string;
+  isMockSmsMode: boolean;
+  testModeOtpCode?: string;
+  user: BackendUserProfile;
+}
+
+export interface VerifyPhoneOtpResponsePayload {
+  phoneVerified: boolean;
+  accessToken?: string;
+  refreshToken?: string;
+  tokenType?: string;
+  user: BackendUserProfile;
 }
 
 export interface PlaybackAuthorizationResponse {
@@ -151,7 +178,7 @@ export class SomStreamApiClient {
     init?: RequestInit & { timeoutMs?: number; skipAuth?: boolean }
   ): Promise<T> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? 8000);
+    const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? 10000);
     try {
       const token = init?.skipAuth ? null : await getSecureToken();
       const response = await fetch(`${this.baseUrl}${path}`, {
@@ -168,12 +195,11 @@ export class SomStreamApiClient {
       const parsed = text ? JSON.parse(text) : null;
 
       if (!response.ok) {
-        const msg =
-          parsed?.message
-            ? Array.isArray(parsed.message)
-              ? parsed.message.join(', ')
-              : String(parsed.message)
-            : `Request failed (HTTP ${response.status})`;
+        const msg = parsed?.message
+          ? Array.isArray(parsed.message)
+            ? parsed.message.join('. ')
+            : String(parsed.message)
+          : `Request failed (HTTP ${response.status})`;
         throw new Error(msg);
       }
 
@@ -183,12 +209,14 @@ export class SomStreamApiClient {
     }
   }
 
-  async login(email: string, password: string): Promise<AuthResponsePayload> {
+  async login(identifier: string, password: string): Promise<AuthResponsePayload> {
+    const clean = identifier.trim();
     const data = await this.request<AuthResponsePayload>(API_ENDPOINTS.login, {
       method: 'POST',
       skipAuth: true,
       body: JSON.stringify({
-        email: email.trim(),
+        identifier: clean,
+        ...(clean.includes('@') ? { email: clean } : { phoneNumber: clean }),
         password,
         deviceName: `SomStream ${Platform.OS}`,
       }),
@@ -203,23 +231,59 @@ export class SomStreamApiClient {
   async register(
     fullName: string,
     email: string,
+    phoneNumber: string,
     password: string
-  ): Promise<AuthResponsePayload> {
-    const data = await this.request<AuthResponsePayload>(API_ENDPOINTS.register, {
+  ): Promise<RegisterOtpResponsePayload> {
+    return this.request<RegisterOtpResponsePayload>(API_ENDPOINTS.register, {
       method: 'POST',
       skipAuth: true,
       body: JSON.stringify({
         fullName: fullName.trim(),
         email: email.trim(),
+        phoneNumber: phoneNumber.trim(),
         password,
         deviceName: `SomStream ${Platform.OS}`,
       }),
     });
-    await saveSecureToken(data.accessToken);
+  }
+
+  async verifyPhoneOtp(
+    phoneNumber: string,
+    otpCode: string,
+    password?: string
+  ): Promise<VerifyPhoneOtpResponsePayload> {
+    const data = await this.request<VerifyPhoneOtpResponsePayload>(
+      API_ENDPOINTS.verifyPhoneOtp,
+      {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          phoneNumber: phoneNumber.trim(),
+          otpCode: otpCode.trim(),
+          ...(password ? { password } : {}),
+        }),
+      }
+    );
+    if (data.accessToken) {
+      await saveSecureToken(data.accessToken);
+    }
     if (data.refreshToken) {
       await saveRefreshToken(data.refreshToken);
     }
     return data;
+  }
+
+  async resendPhoneOtp(phoneNumber: string) {
+    return this.request<{
+      message: string;
+      otpExpiresInSeconds?: number;
+      isMockSmsMode?: boolean;
+      testModeOtpCode?: string;
+    }>(API_ENDPOINTS.resendPhoneOtp, {
+      method: 'POST',
+      skipAuth: true,
+      body: JSON.stringify({ phoneNumber: phoneNumber.trim() }),
+    });
   }
 
   async logout(): Promise<void> {
@@ -253,25 +317,35 @@ export class SomStreamApiClient {
   }
 
   async fetchMe() {
-    return this.request<AuthResponsePayload['user']>(API_ENDPOINTS.currentUser);
+    return this.request<BackendUserProfile>(API_ENDPOINTS.currentUser);
   }
 
-  async forgotPassword(email: string) {
-    return this.request<{ message: string; testModeResetCode?: string }>(
-      API_ENDPOINTS.forgotPassword,
-      {
-        method: 'POST',
-        skipAuth: true,
-        body: JSON.stringify({ email: email.trim() }),
-      }
-    );
+  async forgotPassword(phoneOrEmail: string) {
+    const clean = phoneOrEmail.trim();
+    return this.request<{
+      message: string;
+      otpExpiresInSeconds?: number;
+      isMockSmsMode?: boolean;
+      testModeResetCode?: string;
+    }>(API_ENDPOINTS.forgotPassword, {
+      method: 'POST',
+      skipAuth: true,
+      body: JSON.stringify(
+        clean.includes('@') ? { email: clean } : { phoneNumber: clean }
+      ),
+    });
   }
 
-  async resetPassword(email: string, code: string, newPassword: string) {
+  async resetPassword(phoneOrEmail: string, code: string, newPassword: string) {
+    const clean = phoneOrEmail.trim();
     return this.request<{ passwordUpdated: boolean }>(API_ENDPOINTS.resetPassword, {
       method: 'POST',
       skipAuth: true,
-      body: JSON.stringify({ email: email.trim(), code: code.trim(), newPassword }),
+      body: JSON.stringify({
+        ...(clean.includes('@') ? { email: clean } : { phoneNumber: clean }),
+        code: code.trim(),
+        newPassword,
+      }),
     });
   }
 
@@ -347,6 +421,34 @@ export class SomStreamApiClient {
       `${API_ENDPOINTS.channels}${qs ? `?${qs}` : ''}`,
       { skipAuth: true }
     );
+  }
+
+  async fetchMovies() {
+    return this.request<{ total: number; items: any[] }>(`${API_ENDPOINTS.movies}?limit=50`, {
+      skipAuth: true,
+    });
+  }
+
+  async fetchSeries() {
+    return this.request<{ total: number; items: any[] }>(API_ENDPOINTS.series, {
+      skipAuth: true,
+    });
+  }
+
+  async fetchSportsMatches() {
+    return this.request<{ total: number; items: any[] }>(API_ENDPOINTS.sportsMatches, {
+      skipAuth: true,
+    });
+  }
+
+  async fetchMyFavorites() {
+    return this.request<{ total: number; items: { itemType: string; itemId: string }[] }>(
+      API_ENDPOINTS.userFavorites
+    );
+  }
+
+  async fetchMyNotifications() {
+    return this.request<{ total: number; items: any[] }>(API_ENDPOINTS.userNotifications);
   }
 }
 
