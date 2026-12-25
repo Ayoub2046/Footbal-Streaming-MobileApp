@@ -24,7 +24,7 @@ import { AuthService } from '../auth/auth.service';
 import { RequestWithUser } from '../auth/jwt-auth.guard';
 import { Public, Roles } from '../auth/roles.decorator';
 import { RoleSlug } from '../common/types';
-import { DataStoreService } from '../database/data-store.service';
+import { SupabaseRepositoryService } from '../database/supabase-repository.service';
 
 class UpdateSelfProfileDto {
   @IsOptional()
@@ -83,7 +83,9 @@ class UpdateUserRoleDto {
     'admin',
     'content_manager',
     'support_agent',
+    'support',
     'customer',
+    'user',
     'channel_ops',
     'moderator',
     'subscriber',
@@ -132,14 +134,14 @@ class UpdatePlanDto {
 @Controller()
 export class UsersController {
   constructor(
-    private readonly store: DataStoreService,
+    private readonly repo: SupabaseRepositoryService,
     private readonly authService: AuthService,
     private readonly audit: AuditService
   ) {}
 
   @Get('users/me')
-  getCurrentUser(@Req() req: RequestWithUser) {
-    const profile = this.store.profiles.find((p) => p.id === req.user!.id);
+  async getCurrentUser(@Req() req: RequestWithUser) {
+    const profile = await this.repo.findProfileById(req.user!.id);
     if (!profile) {
       throw new NotFoundException('User profile not found.');
     }
@@ -147,18 +149,24 @@ export class UsersController {
   }
 
   @Patch('users/me')
-  updateCurrentUser(@Body() dto: UpdateSelfProfileDto, @Req() req: RequestWithUser) {
-    const profile = this.store.profiles.find((p) => p.id === req.user!.id);
-    if (!profile) throw new NotFoundException('User profile not found.');
-    if (dto.fullName) profile.fullName = dto.fullName.trim();
-    if (dto.languageCode) profile.languageCode = dto.languageCode;
-    return this.authService.sanitizeProfile(profile);
+  async updateCurrentUser(
+    @Body() dto: UpdateSelfProfileDto,
+    @Req() req: RequestWithUser
+  ) {
+    const updated = await this.repo.updateProfile(req.user!.id, {
+      ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
+      ...(dto.languageCode ? { languageCode: dto.languageCode } : {}),
+    });
+    if (!updated) throw new NotFoundException('User profile not found.');
+    return this.authService.sanitizeProfile(updated);
   }
 
   @Get('users/me/downloads')
-  getCurrentUserDownloads(@Req() req: RequestWithUser) {
-    const items = this.store.downloads.filter((d) => d.profileId === req.user!.id);
-    const { plan } = this.store.getActiveSubscription(req.user!.id);
+  async getCurrentUserDownloads(@Req() req: RequestWithUser) {
+    const [items, { plan }] = await Promise.all([
+      this.repo.listDownloads(req.user!.id),
+      this.repo.getActiveSubscription(req.user!.id),
+    ]);
     return {
       total: items.length,
       quotaLimit: plan.maxOfflineDownloads,
@@ -167,104 +175,54 @@ export class UsersController {
   }
 
   @Delete('users/me/downloads/:id')
-  deleteMyDownload(@Param('id') id: string, @Req() req: RequestWithUser) {
-    const idx = this.store.downloads.findIndex(
-      (d) => d.id === id && d.profileId === req.user!.id
-    );
-    if (idx === -1) throw new NotFoundException('Download not found for this account.');
-    this.store.downloads.splice(idx, 1);
+  async deleteMyDownload(@Param('id') id: string, @Req() req: RequestWithUser) {
+    const deleted = await this.repo.deleteDownload(req.user!.id, id);
+    if (!deleted) throw new NotFoundException('Download not found for this account.');
     return { deleted: true, id };
   }
 
   @Get('users/me/favorites')
-  getMyFavorites(@Req() req: RequestWithUser) {
-    const items = this.store.favorites.filter((f) => f.profileId === req.user!.id);
+  async getMyFavorites(@Req() req: RequestWithUser) {
+    const items = await this.repo.listFavorites(req.user!.id);
     return { total: items.length, items };
   }
 
   @Post('users/me/favorites/toggle')
-  toggleFavorite(@Body() dto: ToggleFavoriteDto, @Req() req: RequestWithUser) {
-    const idx = this.store.favorites.findIndex(
-      (f) =>
-        f.profileId === req.user!.id &&
-        f.itemType === dto.itemType &&
-        f.itemId === dto.itemId
-    );
-    if (idx >= 0) {
-      this.store.favorites.splice(idx, 1);
-      return { saved: false, itemType: dto.itemType, itemId: dto.itemId };
-    }
-    const created = {
-      id: `fav_${Date.now()}`,
-      profileId: req.user!.id,
+  async toggleFavorite(@Body() dto: ToggleFavoriteDto, @Req() req: RequestWithUser) {
+    const res = await this.repo.toggleFavorite(req.user!.id, dto.itemType, dto.itemId);
+    return {
+      saved: res.saved,
       itemType: dto.itemType,
       itemId: dto.itemId,
-      createdAt: new Date().toISOString(),
+      ...(res.favorite ? { favorite: res.favorite } : {}),
     };
-    this.store.favorites.unshift(created);
-    return { saved: true, favorite: created };
   }
 
   @Get('users/me/watch-history')
-  getMyWatchHistory(@Req() req: RequestWithUser) {
-    const items = this.store.watchHistory.filter((w) => w.profileId === req.user!.id);
+  async getMyWatchHistory(@Req() req: RequestWithUser) {
+    const items = await this.repo.listWatchHistory(req.user!.id);
     return { total: items.length, items };
   }
 
   @Post('users/me/watch-history')
-  upsertWatchHistory(@Body() dto: UpsertWatchHistoryDto, @Req() req: RequestWithUser) {
-    const existing = this.store.watchHistory.find(
-      (w) =>
-        w.profileId === req.user!.id &&
-        w.contentType === dto.contentType &&
-        w.contentId === dto.contentId
-    );
-    const completed = dto.progressSeconds / Math.max(1, dto.durationSeconds) >= 0.92;
-    if (existing) {
-      existing.progressSeconds = dto.progressSeconds;
-      existing.durationSeconds = dto.durationSeconds;
-      existing.completed = completed;
-      existing.watchedAt = new Date().toISOString();
-      return existing;
-    }
-    const created = {
-      id: `wh_${Date.now()}`,
-      profileId: req.user!.id,
-      contentType: dto.contentType,
-      contentId: dto.contentId,
-      title: dto.title,
-      subtitle: dto.subtitle ?? '',
-      imageUrl: dto.imageUrl ?? '/images/poster-mogadishu.jpg',
-      progressSeconds: dto.progressSeconds,
-      durationSeconds: dto.durationSeconds,
-      completed,
-      watchedAt: new Date().toISOString(),
-    };
-    this.store.watchHistory.unshift(created);
-    return created;
+  async upsertWatchHistory(
+    @Body() dto: UpsertWatchHistoryDto,
+    @Req() req: RequestWithUser
+  ) {
+    return this.repo.upsertWatchHistory(req.user!.id, dto);
   }
 
   @Get('users/me/notifications')
-  getMyNotifications(@Req() req: RequestWithUser) {
-    const items = this.store.notifications.filter(
-      (n) => n.profileId === null || n.profileId === req.user!.id
-    );
+  async getMyNotifications(@Req() req: RequestWithUser) {
+    const items = await this.repo.listNotifications(req.user!.id);
     return { total: items.length, items };
   }
 
   @Public()
-  @Get('categories')
-  getCategories() {
-    return {
-      channelCategories: this.store.channelCategories,
-      movieCategories: this.store.movieCategories,
-    };
-  }
-
-  @Public()
   @Get('plans')
-  getPlans() {
-    return { items: this.store.subscriptionPlans };
+  async listSubscriptionPlans() {
+    const items = await this.repo.listSubscriptionPlans(true);
+    return { total: items.length, items };
   }
 
   @Roles('super_admin', 'admin')
@@ -274,61 +232,55 @@ export class UsersController {
     @Body() dto: UpdatePlanDto,
     @Req() req: RequestWithUser
   ) {
-    const plan = this.store.subscriptionPlans.find((p) => p.code === code);
-    if (!plan) throw new NotFoundException(`Plan "${code}" not found.`);
     const cleanPatch = Object.fromEntries(
       Object.entries(dto).filter(([, v]) => v !== undefined)
     );
-    Object.assign(plan, cleanPatch);
+    const plan = await this.repo.updatePlan(code, cleanPatch);
+    if (!plan) throw new NotFoundException(`Plan "${code}" not found.`);
 
     await this.audit.log({
       actor: req.user,
       action: 'admin.plans.update',
       resourceType: 'subscription_plan',
       resourceId: code,
-      metadata: { ...dto },
+      metadata: cleanPatch,
       ipAddress: req.ip ?? null,
     });
     return plan;
   }
 
-  @Roles('super_admin', 'admin', 'support_agent', 'moderator')
+  @Roles('super_admin', 'admin', 'support_agent', 'support', 'moderator')
   @Get('admin/users')
-  listUsers(@Query('search') search?: string) {
-    const q = (search ?? '').trim().toLowerCase();
-    const items = this.store.profiles
-      .filter(
-        (p) =>
-          !q ||
-          p.fullName.toLowerCase().includes(q) ||
-          p.email.toLowerCase().includes(q) ||
-          p.username.toLowerCase().includes(q)
-      )
-      .map((p) => this.authService.sanitizeProfile(p));
+  async listUsers(@Query('search') search?: string) {
+    const profiles = await this.repo.listProfiles(search);
+    const items = await Promise.all(
+      profiles.map((p) => this.authService.sanitizeProfile(p))
+    );
     return { total: items.length, items };
   }
 
-  @Roles('super_admin', 'admin', 'support_agent', 'moderator')
+  @Roles('super_admin', 'admin', 'support_agent', 'support', 'moderator')
   @Patch('admin/users/:id/status')
   async updateUserStatus(
     @Param('id') id: string,
     @Body() dto: UpdateUserStatusDto,
     @Req() req: RequestWithUser
   ) {
-    const profile = this.store.profiles.find((p) => p.id === id);
-    if (!profile) throw new NotFoundException(`User "${id}" not found.`);
-    profile.accountStatus = dto.accountStatus;
+    const updated = await this.repo.updateProfile(id, {
+      accountStatus: dto.accountStatus,
+    });
+    if (!updated) throw new NotFoundException(`User "${id}" not found.`);
 
     await this.audit.log({
       actor: req.user,
       action: 'admin.users.status_update',
       resourceType: 'profile',
-      resourceId: profile.id,
+      resourceId: updated.id,
       metadata: { accountStatus: dto.accountStatus },
       ipAddress: req.ip ?? null,
     });
 
-    return this.authService.sanitizeProfile(profile);
+    return this.authService.sanitizeProfile(updated);
   }
 
   @Roles('super_admin')
@@ -338,39 +290,33 @@ export class UsersController {
     @Body() dto: UpdateUserRoleDto,
     @Req() req: RequestWithUser
   ) {
-    const profile = this.store.profiles.find((p) => p.id === id);
-    if (!profile) throw new NotFoundException(`User "${id}" not found.`);
-    profile.roleSlug = dto.role;
+    const updated = await this.repo.updateProfile(id, { roleSlug: dto.role });
+    if (!updated) throw new NotFoundException(`User "${id}" not found.`);
 
     await this.audit.log({
       actor: req.user,
       action: 'admin.users.role_update',
       resourceType: 'profile',
-      resourceId: profile.id,
+      resourceId: updated.id,
       metadata: { role: dto.role },
       ipAddress: req.ip ?? null,
     });
 
-    return this.authService.sanitizeProfile(profile);
+    return this.authService.sanitizeProfile(updated);
   }
 
-  @Roles('super_admin', 'admin', 'support_agent')
+  @Roles('super_admin', 'admin', 'support_agent', 'support')
   @Post('admin/notifications/broadcast')
   async sendBroadcast(
     @Body() dto: BroadcastNotificationDto,
     @Req() req: RequestWithUser
   ) {
-    const item = {
-      id: `nt_${Date.now()}`,
-      profileId: null,
+    const item = await this.repo.createBroadcastNotification({
       category: dto.category,
       title: dto.title.trim(),
       body: dto.body.trim(),
       targetRoute: dto.targetRoute,
-      isRead: false,
-      createdAt: new Date().toISOString(),
-    };
-    this.store.notifications.unshift(item);
+    });
 
     await this.audit.log({
       actor: req.user,
@@ -383,42 +329,16 @@ export class UsersController {
     return item;
   }
 
-  @Roles('super_admin', 'admin', 'support_agent', 'moderator')
+  @Roles('super_admin', 'admin', 'support_agent', 'support', 'moderator')
   @Get('admin/audit-logs')
-  getAuditLogs(@Query('limit') limit = '50') {
-    const items = this.audit.list(Number(limit) || 50);
+  async getAuditLogs(@Query('limit') limit = '50') {
+    const items = await this.audit.list(Number(limit) || 50);
     return { total: items.length, items };
   }
 
   @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Get('admin/analytics')
-  getAnalytics() {
-    const totalUsers = this.store.profiles.length;
-    const activeUsers = this.store.profiles.filter((p) => p.accountStatus === 'active').length;
-    const premiumSubscribers = this.store.subscriptions.filter(
-      (s) => s.planCode !== 'free' && s.status === 'active'
-    ).length;
-    const freeUsers = totalUsers - premiumSubscribers;
-    const totalDownloads = this.store.movies.reduce((sum, m) => sum + m.downloadsCount, 0);
-    const totalRevenueCents = this.store.payments
-      .filter((p) => p.status === 'SUCCESS')
-      .reduce((sum, p) => sum + p.amountCents, 0);
-
-    return {
-      totalUsers,
-      activeUsers,
-      premiumSubscribers,
-      freeUsers,
-      totalMovies: this.store.movies.length,
-      freeMovies: this.store.movies.filter((m) => m.accessTier === 'FREE').length,
-      activeChannels: this.store.channels.filter(
-        (c) => c.enabled && c.channelStatus === 'ACTIVE'
-      ).length,
-      totalChannels: this.store.channels.length,
-      totalDownloads,
-      activeStreamingViewers: this.store.channels.reduce((sum, c) => sum + c.viewerCount, 0),
-      verifiedRevenueUsd: Number((totalRevenueCents / 100).toFixed(2)),
-      recentAuditEvents: this.audit.list(10),
-    };
+  async getAnalytics() {
+    return this.repo.getAnalytics();
   }
 }

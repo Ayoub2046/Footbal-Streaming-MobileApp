@@ -4,7 +4,9 @@ import {
   LoginDto,
   RefreshTokenDto,
   RegisterDto,
+  ResendPhoneOtpDto,
   ResetPasswordDto,
+  VerifyPhoneOtpDto,
 } from './auth.dto';
 import { AuthService } from './auth.service';
 import { RequestWithUser } from './jwt-auth.guard';
@@ -18,6 +20,18 @@ export class AuthController {
   @Post('register')
   register(@Body() dto: RegisterDto, @Req() req: RequestWithUser) {
     return this.authService.register(dto, req.ip);
+  }
+
+  @Public()
+  @Post('verify-phone-otp')
+  verifyPhoneOtp(@Body() dto: VerifyPhoneOtpDto, @Req() req: RequestWithUser) {
+    return this.authService.verifyPhoneOtp(dto, req.ip);
+  }
+
+  @Public()
+  @Post('resend-phone-otp')
+  resendPhoneOtp(@Body() dto: ResendPhoneOtpDto, @Req() req: RequestWithUser) {
+    return this.authService.resendPhoneOtp(dto, req.ip);
   }
 
   @Public()

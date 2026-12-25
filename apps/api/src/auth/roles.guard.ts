@@ -9,6 +9,14 @@ import { RoleSlug } from '../common/types';
 import { RequestWithUser } from './jwt-auth.guard';
 import { ROLES_KEY } from './roles.decorator';
 
+function expandRoleAliases(role: RoleSlug): RoleSlug[] {
+  if (role === 'support') return ['support', 'support_agent'];
+  if (role === 'support_agent') return ['support_agent', 'support'];
+  if (role === 'user') return ['user', 'customer'];
+  if (role === 'customer') return ['customer', 'user'];
+  return [role];
+}
+
 @Injectable()
 export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
@@ -25,16 +33,22 @@ export class RolesGuard implements CanActivate {
 
     const req = context.switchToHttp().getRequest<RequestWithUser>();
     const user = req.user;
+
     if (!user) {
       throw new ForbiddenException('Authentication required for this resource.');
     }
 
-    if (user.role === 'super_admin' || requiredRoles.includes(user.role)) {
+    if (user.role === 'super_admin') {
       return true;
     }
 
-    throw new ForbiddenException(
-      `Insufficient role permissions. Required one of: ${requiredRoles.join(', ')}.`
-    );
+    const userEffectiveRoles = expandRoleAliases(user.role);
+    if (!requiredRoles.some((r) => userEffectiveRoles.includes(r))) {
+      throw new ForbiddenException(
+        `Role "${user.role}" is not permitted to access this administrative endpoint.`
+      );
+    }
+
+    return true;
   }
 }

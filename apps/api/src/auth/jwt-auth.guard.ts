@@ -6,9 +6,9 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { verifyJwt } from '../common/crypto.util';
 import { AuthenticatedUser } from '../common/types';
-import { DataStoreService } from '../database/data-store.service';
+import { SupabaseRepositoryService } from '../database/supabase-repository.service';
+import { SupabaseService } from '../database/supabase.service';
 import { IS_PUBLIC_KEY } from './roles.decorator';
 
 export interface RequestWithUser {
@@ -22,10 +22,11 @@ export interface RequestWithUser {
 export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
-    private readonly store: DataStoreService
+    private readonly supabase: SupabaseService,
+    private readonly repo: SupabaseRepositoryService
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -40,21 +41,14 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const token = authHeader.slice('Bearer '.length).trim();
-    const payload = verifyJwt(token);
-    if (!payload) {
+    const claims = await this.supabase.verifySupabaseJwt(token);
+    if (!claims) {
       if (isPublic) return true;
       throw new UnauthorizedException('Authentication token is invalid or expired.');
     }
 
-    // Check server-side session revocation if sid is attached
-    if (payload.sid) {
-      const session = this.store.sessions.find((s) => s.id === payload.sid);
-      if (session && (session.revokedAt || Date.parse(session.expiresAt) < Date.now())) {
-        throw new UnauthorizedException('Session has been revoked or expired. Please sign in again.');
-      }
-    }
-
-    const profile = this.store.profiles.find((p) => p.id === payload.sub);
+    // Load authoritative profile & role directly from Supabase PostgreSQL (NEVER trust client role)
+    const profile = await this.repo.findProfileByAuthUserId(claims.sub);
     if (!profile) {
       throw new UnauthorizedException('User account no longer exists.');
     }
@@ -63,13 +57,22 @@ export class JwtAuthGuard implements CanActivate {
       throw new ForbiddenException('This account has been suspended by an administrator.');
     }
 
+    if (profile.phoneNumber && !profile.phoneVerified) {
+      throw new ForbiddenException(
+        'Phone verification is required before accessing protected resources.'
+      );
+    }
+
     req.user = {
       id: profile.id,
+      authUserId: claims.sub,
       email: profile.email,
+      phoneNumber: profile.phoneNumber ?? null,
+      phoneVerified: Boolean(profile.phoneVerified),
       fullName: profile.fullName,
       username: profile.username,
       role: profile.roleSlug,
-      sessionId: payload.sid,
+      sessionId: claims.session_id,
       countryCode: profile.countryCode,
       accountStatus: profile.accountStatus,
     };

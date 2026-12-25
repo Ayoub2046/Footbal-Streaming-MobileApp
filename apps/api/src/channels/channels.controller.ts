@@ -1,6 +1,8 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -14,8 +16,10 @@ import { RequestWithUser } from '../auth/jwt-auth.guard';
 import { Public, Roles } from '../auth/roles.decorator';
 import { encryptProviderCredential } from '../common/crypto.util';
 import { ChannelRecord } from '../common/types';
-import { DataStoreService } from '../database/data-store.service';
+import { SupabaseRepositoryService } from '../database/supabase-repository.service';
+import { IptvParserService } from '../iptv/iptv-parser.service';
 import {
+  CreateChannelDto,
   CreateProviderDto,
   ImportChannelsDto,
   UpdateChannelDto,
@@ -24,7 +28,8 @@ import {
 @Controller()
 export class ChannelsController {
   constructor(
-    private readonly store: DataStoreService,
+    private readonly repo: SupabaseRepositoryService,
+    private readonly parser: IptvParserService,
     private readonly audit: AuditService
   ) {}
 
@@ -46,6 +51,7 @@ export class ChannelsController {
       availableTerritories: ch.availableTerritories,
       channelStatus: ch.channelStatus,
       sourceType: ch.sourceType,
+      licenseType: ch.licenseType ?? (ch.sourceType === 'LICENSED_PROVIDER' ? 'LICENSED_CHANNEL' : 'TEST_CHANNEL'),
       isLive: ch.isLive,
       viewerCount: ch.viewerCount,
       currentProgram: ch.currentProgram,
@@ -55,67 +61,102 @@ export class ChannelsController {
 
   @Public()
   @Get('channels')
-  listChannels(
+  async listChannels(
     @Query('category') category?: string,
     @Query('country') country?: string,
     @Query('language') language?: string,
     @Query('search') search?: string
   ) {
-    const q = (search ?? '').trim().toLowerCase();
-    const items = this.store.channels
-      .filter((ch) => {
-        if (!ch.enabled || ch.channelStatus !== 'ACTIVE') return false;
-        if (category && ch.category.toLowerCase() !== category.toLowerCase()) {
-          return false;
-        }
-        if (country && ch.country.toLowerCase() !== country.toLowerCase()) {
-          return false;
-        }
-        if (language && ch.language.toLowerCase() !== language.toLowerCase()) {
-          return false;
-        }
-        if (
-          q &&
-          !ch.name.toLowerCase().includes(q) &&
-          !ch.country.toLowerCase().includes(q) &&
-          !ch.language.toLowerCase().includes(q)
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map((ch) => this.toPublicChannel(ch));
-
+    const channels = await this.repo.listChannels({
+      publicOnly: true,
+      category,
+      country,
+      language,
+      search,
+    });
+    const items = channels.map((ch) => this.toPublicChannel(ch));
     return { total: items.length, items };
   }
 
   @Public()
   @Get('channels/:id')
-  getChannel(@Param('id') id: string) {
-    const ch = this.store.channels.find(
-      (c) => c.id === id && c.enabled && c.channelStatus === 'ACTIVE'
-    );
+  async getChannel(@Param('id') id: string) {
+    const ch = await this.repo.getChannelByIdOrSlug(id, true);
     if (!ch) {
       throw new NotFoundException(`Channel "${id}" not found.`);
     }
     return this.toPublicChannel(ch);
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Get('admin/channels')
-  listAllChannelsAdmin() {
-    return {
-      total: this.store.channels.length,
-      items: this.store.channels,
-    };
+  async listAllChannelsAdmin(
+    @Query('category') category?: string,
+    @Query('country') country?: string,
+    @Query('language') language?: string,
+    @Query('search') search?: string,
+    @Query('sourceType') sourceType?: string,
+    @Query('licenseType') licenseType?: string,
+    @Query('playlistId') playlistId?: string
+  ) {
+    const items = await this.repo.listChannels({
+      publicOnly: false,
+      category,
+      country,
+      language,
+      search,
+      sourceType,
+      licenseType,
+      playlistId,
+    });
+    return { total: items.length, items };
+  }
+
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
+  @Post('admin/channels')
+  async createChannel(@Body() dto: CreateChannelDto, @Req() req: RequestWithUser) {
+    if (dto.streamUrl) {
+      const safe = this.parser.isSafePublicStreamUrl(dto.streamUrl);
+      if (!safe.safe) {
+        throw new BadRequestException(safe.reason ?? 'Unsafe stream URL.');
+      }
+    }
+
+    const licenseType = dto.licenseType ?? 'TEST_CHANNEL';
+    const created = await this.repo.createChannel({
+      name: dto.name,
+      shortCode: dto.shortCode,
+      category: dto.category,
+      country: dto.country,
+      language: dto.language,
+      logoUrl: dto.logoUrl,
+      streamUrl: dto.streamUrl,
+      accessTier: dto.accessTier,
+      playlistId: dto.playlistId ?? null,
+      sourceType: licenseType === 'LICENSED_CHANNEL' ? 'LICENSED_PROVIDER' : 'IPTV_ORG_DEV',
+      licenseType,
+      enabled: dto.enabled ?? false,
+      channelStatus: dto.enabled ? 'ACTIVE' : 'UNTESTED',
+    });
+
+    await this.audit.log({
+      actor: req.user,
+      action: 'admin.channels.create',
+      resourceType: 'channel',
+      resourceId: created.id,
+      metadata: { name: created.name, licenseType: created.licenseType },
+      ipAddress: req.ip ?? null,
+    });
+
+    return created;
   }
 
   @Roles('super_admin', 'admin', 'channel_ops')
   @Get('admin/providers')
-  listProviders() {
-    // Always omit encryptedApiCredentials ciphertext from API responses; return masked hint only
+  async listProviders() {
+    const providers = await this.repo.listProviders();
     return {
-      items: this.store.channelProviders.map((p) => ({
+      items: providers.map((p) => ({
         id: p.id,
         name: p.name,
         vendorType: p.vendorType,
@@ -138,21 +179,15 @@ export class ChannelsController {
     @Req() req: RequestWithUser
   ) {
     const encrypted = encryptProviderCredential(dto.apiSecret);
-    const provider = {
-      id: `prov_${Date.now()}`,
+    const provider = await this.repo.createProvider({
       name: dto.name.trim(),
       vendorType: dto.vendorType.trim(),
       endpointHost: dto.endpointHost.trim(),
       encryptedApiCredentials: encrypted.ciphertext,
       maskedKeyHint: encrypted.maskedHint,
-      status: 'connected' as const,
       supportsEpg: dto.supportsEpg ?? true,
       supportsAbr: dto.supportsAbr ?? true,
-      uptimePercent: 99.9,
-      latencyMs: 48,
-      lastSyncedAt: new Date().toISOString(),
-    };
-    this.store.channelProviders.unshift(provider);
+    });
 
     await this.audit.log({
       actor: req.user,
@@ -179,56 +214,31 @@ export class ChannelsController {
     @Body() dto: ImportChannelsDto,
     @Req() req: RequestWithUser
   ) {
-    const provider = this.store.channelProviders.find(
-      (p) => p.id === dto.providerId
-    );
+    const provider = await this.repo.getProviderById(dto.providerId);
     if (!provider) {
       throw new NotFoundException(`Channel provider "${dto.providerId}" not found.`);
     }
 
-    const created: ChannelRecord[] = dto.channels.map((item, idx) => {
-      const slug = `${item.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')}-${Date.now().toString().slice(-3)}${idx}`;
-
-      return {
-        id: `ch_${Date.now()}_${idx}`,
-        slug,
-        providerId: provider.id,
+    const created: ChannelRecord[] = [];
+    for (const item of dto.channels) {
+      const ch = await this.repo.createChannel({
+        name: item.name,
+        shortCode: item.shortCode,
         category: item.category,
-        name: item.name.trim(),
-        shortCode:
-          item.shortCode?.toUpperCase() ||
-          item.name
-            .split(' ')
-            .map((w) => w[0])
-            .join('')
-            .slice(0, 4)
-            .toUpperCase(),
-        brandColor: '#7C3AED',
-        secondaryColor: '#2563EB',
-        country: item.country.trim(),
-        language: 'Somali',
-        groupTitle: item.category,
+        country: item.country,
         accessTier: item.accessTier,
-        availableTerritories: ['Global'],
-        upstreamChannelKey:
-          item.upstreamChannelKey ?? `live/${slug}/index.m3u8`,
+        providerId: provider.id,
+        upstreamChannelKey: item.upstreamChannelKey,
+        streamUrl: item.streamUrl,
         sourceType: 'LICENSED_PROVIDER',
+        licenseType: 'LICENSED_CHANNEL',
         channelStatus: 'ACTIVE',
         enabled: true,
-        isLive: true,
-        streamHealth: 'healthy',
-        bitrateKbps: 5200,
-        viewerCount: 0,
-        currentProgram: `${item.name.trim()} — Live Broadcast`,
-        epg: [],
-      };
-    });
+      });
+      created.push(ch);
+    }
 
-    this.store.channels.unshift(...created);
-    provider.lastSyncedAt = new Date().toISOString();
+    await this.repo.touchProviderSynced(provider.id);
 
     await this.audit.log({
       actor: req.user,
@@ -249,26 +259,26 @@ export class ChannelsController {
     };
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Patch('admin/channels/:id')
   async updateChannel(
     @Param('id') id: string,
     @Body() dto: UpdateChannelDto,
     @Req() req: RequestWithUser
   ) {
-    const channel = this.store.channels.find((c) => c.id === id);
-    if (!channel) {
-      throw new NotFoundException(`Channel "${id}" not found.`);
+    if (dto.streamUrl) {
+      const safe = this.parser.isSafePublicStreamUrl(dto.streamUrl);
+      if (!safe.safe) {
+        throw new BadRequestException(safe.reason ?? 'Unsafe stream URL.');
+      }
     }
 
     const cleanPatch = Object.fromEntries(
       Object.entries(dto).filter(([, v]) => v !== undefined)
     );
-    Object.assign(channel, cleanPatch);
-    if (typeof dto.enabled === 'boolean') {
-      channel.isLive = dto.enabled;
-      channel.channelStatus = dto.enabled ? 'ACTIVE' : 'OFFLINE';
-      channel.streamHealth = dto.enabled ? 'healthy' : 'offline';
+    const channel = await this.repo.updateChannel(id, cleanPatch);
+    if (!channel) {
+      throw new NotFoundException(`Channel "${id}" not found.`);
     }
 
     await this.audit.log({
@@ -276,10 +286,28 @@ export class ChannelsController {
       action: 'admin.channels.update',
       resourceType: 'channel',
       resourceId: channel.id,
-      metadata: { updatedFields: Object.keys(dto) },
+      metadata: { updatedFields: Object.keys(cleanPatch) },
       ipAddress: req.ip ?? null,
     });
 
     return this.toPublicChannel(channel);
+  }
+
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
+  @Delete('admin/channels/:id')
+  async deleteChannel(@Param('id') id: string, @Req() req: RequestWithUser) {
+    const removed = await this.repo.deleteChannel(id);
+    if (!removed) throw new NotFoundException(`Channel "${id}" not found.`);
+
+    await this.audit.log({
+      actor: req.user,
+      action: 'admin.channels.delete',
+      resourceType: 'channel',
+      resourceId: removed.id,
+      metadata: { name: removed.name },
+      ipAddress: req.ip ?? null,
+    });
+
+    return { deleted: true, id: removed.id };
   }
 }

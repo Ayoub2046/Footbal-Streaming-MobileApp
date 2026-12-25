@@ -12,7 +12,7 @@ import {
   PaymentRecord,
   PaymentStatus,
 } from '../common/types';
-import { DataStoreService } from '../database/data-store.service';
+import { SupabaseRepositoryService } from '../database/supabase-repository.service';
 import { EvcProviderAdapter } from './evc-provider.adapter';
 import {
   EvcWebhookDto,
@@ -23,7 +23,7 @@ import {
 @Injectable()
 export class PaymentsService {
   constructor(
-    private readonly store: DataStoreService,
+    private readonly repo: SupabaseRepositoryService,
     private readonly evcAdapter: EvcProviderAdapter,
     private readonly audit: AuditService
   ) {}
@@ -34,28 +34,11 @@ export class PaymentsService {
     return `252${digits}`;
   }
 
-  private recordEvent(params: {
-    paymentId: string;
-    eventType: string;
-    previousStatus: PaymentStatus | null;
-    newStatus: PaymentStatus;
-    providerPayload?: Record<string, unknown>;
-    signatureVerified?: boolean;
-  }) {
-    this.store.paymentEvents.unshift({
-      id: `pe_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      paymentId: params.paymentId,
-      eventType: params.eventType,
-      previousStatus: params.previousStatus,
-      newStatus: params.newStatus,
-      providerPayload: params.providerPayload ?? {},
-      signatureVerified: params.signatureVerified ?? false,
-      createdAt: new Date().toISOString(),
-    });
-  }
-
-  getCheckoutConfig() {
-    const merchant = this.store.paymentSettings;
+  async getCheckoutConfig() {
+    const [merchant, plans] = await Promise.all([
+      this.repo.getPaymentSettings(),
+      this.repo.listSubscriptionPlans(true),
+    ]);
     return {
       provider: 'hormuud_evc_plus',
       isTestMode: this.evcAdapter.isTestMode,
@@ -69,7 +52,7 @@ export class PaymentsService {
         status: merchant.merchantStatus,
         apiIntegrationStatus: merchant.apiIntegrationStatus,
       },
-      plans: this.store.subscriptionPlans.filter((p) => p.isActive),
+      plans,
     };
   }
 
@@ -84,7 +67,7 @@ export class PaymentsService {
       );
     }
 
-    const merchant = this.store.paymentSettings;
+    const merchant = await this.repo.getPaymentSettings();
     if (merchant.merchantStatus !== 'active') {
       throw new ServiceUnavailableException(
         'EVC Plus merchant checkout is temporarily paused by administrator.'
@@ -92,9 +75,7 @@ export class PaymentsService {
     }
 
     // 1. Idempotency check (duplicate request protection)
-    const existingByKey = this.store.payments.find(
-      (p) => p.idempotencyKey === dto.idempotencyKey
-    );
+    const existingByKey = await this.repo.findPaymentByIdempotencyKey(dto.idempotencyKey);
     if (existingByKey) {
       if (existingByKey.profileId !== user.id) {
         throw new ForbiddenException('Idempotency key belongs to another account.');
@@ -107,24 +88,16 @@ export class PaymentsService {
       };
     }
 
-    // 2. Authoritative plan lookup (never trust client-supplied price)
-    const plan = this.store.subscriptionPlans.find(
-      (p) => p.code === dto.planCode && p.isActive
-    );
-    if (!plan || plan.priceCents <= 0) {
+    // 2. Authoritative plan lookup from Supabase (never trust client-supplied price)
+    const plan = await this.repo.getPlanByCode(dto.planCode);
+    if (!plan || !plan.isActive || plan.priceCents <= 0) {
       throw new BadRequestException(`Invalid paid subscription plan "${dto.planCode}".`);
     }
 
     const normalizedPhone = this.normalizeSomaliPhone(dto.payerPhone);
 
     // 3. Guard against duplicate rapid pending transaction for same user + plan within 60 seconds
-    const recentPending = this.store.payments.find(
-      (p) =>
-        p.profileId === user.id &&
-        p.planCode === dto.planCode &&
-        p.status === 'PENDING' &&
-        Date.now() - Date.parse(p.createdAt) < 60_000
-    );
+    const recentPending = await this.repo.findRecentPendingPayment(user.id, dto.planCode);
     if (recentPending) {
       return {
         duplicatePrevented: true,
@@ -139,31 +112,24 @@ export class PaymentsService {
       10000 + Math.random() * 90000
     )}`;
 
-    // 4. Create transaction record in CREATED state with immutable merchant snapshot
-    const payment: PaymentRecord = {
-      id: `pay_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    // 4. Create transaction record in Supabase with immutable merchant snapshot
+    let payment = await this.repo.createPayment({
       profileId: user.id,
+      planId: plan.id,
       planCode: dto.planCode,
       referenceId,
       idempotencyKey: dto.idempotencyKey,
-      provider: 'hormuud_evc_plus',
       payerPhone: normalizedPhone,
-      providerTransactionId: null,
       amountCents: plan.priceCents,
       currency: merchant.currency,
-      status: 'CREATED',
       merchantBusinessNameSnapshot: merchant.merchantBusinessName,
       merchantReceivingNumberSnapshot: merchant.merchantReceivingNumber,
       merchantIdSnapshot: merchant.merchantId,
       isTestMode: this.evcAdapter.isTestMode,
-      failureReason: null,
-      expiresAt: new Date(now + 15 * 60_000).toISOString(), // 15-minute checkout TTL
-      verifiedAt: null,
-      createdAt: new Date(now).toISOString(),
-    };
+      expiresAt: new Date(now + 15 * 60_000).toISOString(),
+    });
 
-    this.store.payments.unshift(payment);
-    this.recordEvent({
+    await this.repo.createPaymentEvent({
       paymentId: payment.id,
       eventType: 'payment.created',
       previousStatus: null,
@@ -185,11 +151,14 @@ export class PaymentsService {
     });
 
     const prevStatus = payment.status;
-    payment.providerTransactionId = adapterRes.providerTransactionId;
-    payment.status = adapterRes.status;
-    payment.failureReason = adapterRes.failureReason ?? null;
+    payment =
+      (await this.repo.updatePayment(payment.id, {
+        providerTransactionId: adapterRes.providerTransactionId,
+        status: adapterRes.status,
+        failureReason: adapterRes.failureReason ?? null,
+      })) ?? payment;
 
-    this.recordEvent({
+    await this.repo.createPaymentEvent({
       paymentId: payment.id,
       eventType: 'evc.initiate.response',
       previousStatus: prevStatus,
@@ -201,17 +170,17 @@ export class PaymentsService {
       },
     });
 
-    // If TEST MODE explicit 'success' scenario was requested (non-production ONLY),
-    // simulate verified provider confirmation cleanly through our server verification routine.
+    // TEST MODE simulated verification ONLY in non-production
     if (
       this.evcAdapter.isTestMode &&
       process.env.NODE_ENV !== 'production' &&
       dto.testScenario === 'success' &&
       payment.providerTransactionId
     ) {
-      await this.finalizeVerifiedSuccess(payment, true, {
+      const res = await this.finalizeVerifiedSuccess(payment, true, {
         testModeSimulatedConfirmation: true,
       });
+      if (res.updatedPayment) payment = res.updatedPayment;
     }
 
     await this.audit.log({
@@ -243,16 +212,28 @@ export class PaymentsService {
     providerPayload: Record<string, unknown>
   ) {
     if (payment.status === 'SUCCESS') {
-      // Idempotent guard: never activate subscription twice for the same payment
-      return { alreadyActivated: true };
+      return { alreadyActivated: true, updatedPayment: payment };
     }
 
     const prev = payment.status;
-    payment.status = 'SUCCESS';
-    payment.verifiedAt = new Date().toISOString();
-    payment.failureReason = null;
+    const plan = await this.repo.getPlanByCode(payment.planCode);
+    const durationDays = plan?.durationDays ?? 30;
+    const expiresAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
 
-    this.recordEvent({
+    const subscription = await this.repo.upsertActiveSubscription(
+      payment.profileId,
+      payment.planCode,
+      expiresAt
+    );
+
+    const updatedPayment = await this.repo.updatePayment(payment.id, {
+      status: 'SUCCESS',
+      verifiedAt: new Date().toISOString(),
+      failureReason: null,
+      subscriptionId: subscription.id,
+    });
+
+    await this.repo.createPaymentEvent({
       paymentId: payment.id,
       eventType: 'payment.verified_success',
       previousStatus: prev,
@@ -261,28 +242,16 @@ export class PaymentsService {
       signatureVerified,
     });
 
-    const subscription = this.store.activateSubscriptionForPayment(
-      payment.profileId,
-      payment.planCode
-    );
-
-    return { alreadyActivated: false, subscription };
+    return { alreadyActivated: false, subscription, updatedPayment };
   }
 
-  /**
-   * Handles signed Hormuud EVC Plus asynchronous callback/webhook.
-   * Rejects forged signatures, mismatched amounts, mismatched merchants, and expired orders.
-   */
   async handleEvcWebhook(
     dto: EvcWebhookDto,
     rawBody: string,
     signatureHeader?: string,
     ip?: string
   ) {
-    const signatureOk = this.evcAdapter.verifyWebhookSignature(
-      rawBody,
-      signatureHeader
-    );
+    const signatureOk = this.evcAdapter.verifyWebhookSignature(rawBody, signatureHeader);
     if (!signatureOk) {
       await this.audit.log({
         action: 'payments.evc.webhook_forged_rejected',
@@ -294,14 +263,11 @@ export class PaymentsService {
       throw new UnauthorizedException('Invalid EVC Plus webhook signature.');
     }
 
-    const payment = this.store.payments.find(
-      (p) => p.referenceId === dto.referenceId
-    );
+    const payment = await this.repo.findPaymentByReference(dto.referenceId);
     if (!payment) {
       throw new NotFoundException(`Transaction "${dto.referenceId}" not found.`);
     }
 
-    // Verify amount and currency integrity
     if (
       dto.amountCents !== payment.amountCents ||
       dto.currency.toUpperCase() !== payment.currency.toUpperCase()
@@ -323,7 +289,6 @@ export class PaymentsService {
       );
     }
 
-    // Verify merchant snapshot integrity
     if (
       dto.merchantId !== payment.merchantIdSnapshot ||
       dto.merchantReceivingNumber !== payment.merchantReceivingNumberSnapshot
@@ -343,16 +308,17 @@ export class PaymentsService {
       );
     }
 
-    // Reject late success on expired transaction (flag for manual reconciliation)
     if (
       dto.status === 'SUCCESS' &&
       payment.status !== 'SUCCESS' &&
       Date.parse(payment.expiresAt) < Date.now()
     ) {
       const prev = payment.status;
-      payment.status = 'EXPIRED';
-      payment.failureReason = 'CALLBACK_RECEIVED_AFTER_EXPIRATION';
-      this.recordEvent({
+      await this.repo.updatePayment(payment.id, {
+        status: 'EXPIRED',
+        failureReason: 'CALLBACK_RECEIVED_AFTER_EXPIRATION',
+      });
+      await this.repo.createPaymentEvent({
         paymentId: payment.id,
         eventType: 'evc.webhook.expired_late_callback',
         previousStatus: prev,
@@ -366,7 +332,9 @@ export class PaymentsService {
     }
 
     if (dto.status === 'SUCCESS') {
-      payment.providerTransactionId = dto.providerTransactionId;
+      await this.repo.updatePayment(payment.id, {
+        providerTransactionId: dto.providerTransactionId,
+      });
       const res = await this.finalizeVerifiedSuccess(payment, true, { ...dto });
       await this.audit.log({
         action: 'payments.evc.webhook_verified_success',
@@ -378,15 +346,18 @@ export class PaymentsService {
         },
         ipAddress: ip ?? null,
       });
-      return { received: true, status: payment.status, alreadyActivated: res.alreadyActivated };
+      return { received: true, status: 'SUCCESS', alreadyActivated: res.alreadyActivated };
     }
 
-    // Non-success state transition (FAILED, CANCELLED, EXPIRED, REFUNDED, PENDING)
     const prev = payment.status;
+    let nextStatus: PaymentStatus = prev;
     if (prev !== 'SUCCESS' || dto.status === 'REFUNDED') {
-      payment.status = dto.status;
-      payment.failureReason = dto.failureReason ?? payment.failureReason;
-      this.recordEvent({
+      nextStatus = dto.status;
+      await this.repo.updatePayment(payment.id, {
+        status: dto.status,
+        failureReason: dto.failureReason ?? payment.failureReason,
+      });
+      await this.repo.createPaymentEvent({
         paymentId: payment.id,
         eventType: 'evc.webhook.status_update',
         previousStatus: prev,
@@ -396,28 +367,31 @@ export class PaymentsService {
       });
     }
 
-    return { received: true, status: payment.status };
+    return { received: true, status: nextStatus };
   }
 
-  getPaymentStatusForUser(user: AuthenticatedUser, referenceId: string) {
-    const payment = this.store.payments.find((p) => p.referenceId === referenceId);
+  async getPaymentStatusForUser(user: AuthenticatedUser, referenceId: string) {
+    let payment = await this.repo.findPaymentByReference(referenceId);
     if (!payment) {
       throw new NotFoundException(`Transaction "${referenceId}" not found.`);
     }
-    // Strict IDOR prevention: customers can only read their own payments
+
     const isAdmin =
       user.role === 'super_admin' ||
       user.role === 'admin' ||
-      user.role === 'support_agent';
+      user.role === 'support_agent' ||
+      user.role === 'support';
     if (!isAdmin && payment.profileId !== user.id) {
       throw new ForbiddenException('You do not have permission to view this payment.');
     }
 
-    // Expire stale pending payments on read
     if (payment.status === 'PENDING' && Date.parse(payment.expiresAt) < Date.now()) {
-      payment.status = 'EXPIRED';
-      payment.failureReason = 'CHECKOUT_WINDOW_EXPIRED';
-      this.recordEvent({
+      payment =
+        (await this.repo.updatePayment(payment.id, {
+          status: 'EXPIRED',
+          failureReason: 'CHECKOUT_WINDOW_EXPIRED',
+        })) ?? payment;
+      await this.repo.createPaymentEvent({
         paymentId: payment.id,
         eventType: 'payment.auto_expired',
         previousStatus: 'PENDING',
@@ -425,22 +399,25 @@ export class PaymentsService {
       });
     }
 
-    return {
-      payment,
-      events: this.store.paymentEvents.filter((e) => e.paymentId === payment.id),
-    };
+    const events = await this.repo.listPaymentEvents(payment.id);
+    return { payment, events };
   }
 
-  listUserPayments(user: AuthenticatedUser) {
-    const items = this.store.payments.filter((p) => p.profileId === user.id);
+  async listUserPayments(user: AuthenticatedUser) {
+    const items = await this.repo.listPayments(user.id);
     return { total: items.length, items };
   }
 
-  listAllPaymentsAdmin() {
+  async listAllPaymentsAdmin() {
+    const [payments, profiles] = await Promise.all([
+      this.repo.listPayments(),
+      this.repo.listProfiles(),
+    ]);
+    const profMap = new Map(profiles.map((p) => [p.id, p]));
     return {
-      total: this.store.payments.length,
-      items: this.store.payments.map((p) => {
-        const owner = this.store.profiles.find((u) => u.id === p.profileId);
+      total: payments.length,
+      items: payments.map((p) => {
+        const owner = profMap.get(p.profileId);
         return {
           ...p,
           userName: owner?.fullName ?? 'Unknown',
@@ -451,17 +428,19 @@ export class PaymentsService {
   }
 
   async reconcilePayment(admin: AuthenticatedUser, paymentId: string, ip?: string) {
-    const payment = this.store.payments.find(
-      (p) => p.id === paymentId || p.referenceId === paymentId
-    );
+    const all = await this.repo.listPayments();
+    let payment = all.find((p) => p.id === paymentId || p.referenceId === paymentId);
     if (!payment) {
       throw new NotFoundException(`Payment "${paymentId}" not found.`);
     }
 
     if (payment.status === 'PENDING' && Date.parse(payment.expiresAt) < Date.now()) {
-      payment.status = 'EXPIRED';
-      payment.failureReason = 'EXPIRED_DURING_RECONCILIATION';
-      this.recordEvent({
+      payment =
+        (await this.repo.updatePayment(payment.id, {
+          status: 'EXPIRED',
+          failureReason: 'EXPIRED_DURING_RECONCILIATION',
+        })) ?? payment;
+      await this.repo.createPaymentEvent({
         paymentId: payment.id,
         eventType: 'admin.reconcile.expired',
         previousStatus: 'PENDING',
@@ -484,16 +463,14 @@ export class PaymentsService {
       ipAddress: ip ?? null,
     });
 
-    return {
-      reconciled: true,
-      payment,
-      events: this.store.paymentEvents.filter((e) => e.paymentId === payment.id),
-    };
+    const events = await this.repo.listPaymentEvents(payment.id);
+    return { reconciled: true, payment, events };
   }
 
-  getMerchantSettings() {
+  async getMerchantSettings() {
+    const settings = await this.repo.getPaymentSettings();
     return {
-      ...this.store.paymentSettings,
+      ...settings,
       credentialsConfigured: this.evcAdapter.isProductionConfigured,
       isTestMode: this.evcAdapter.isTestMode,
       envRequirements: [
@@ -511,19 +488,13 @@ export class PaymentsService {
     dto: UpdateEvcMerchantSettingsDto,
     ip?: string
   ) {
-    const previous = { ...this.store.paymentSettings };
+    const previous = await this.repo.getPaymentSettings();
     const cleanPatch = Object.fromEntries(
       Object.entries(dto).filter(([, v]) => v !== undefined)
     ) as Partial<UpdateEvcMerchantSettingsDto>;
 
-    this.store.paymentSettings = {
-      ...this.store.paymentSettings,
-      ...cleanPatch,
-      updatedBy: admin.id,
-      updatedAt: new Date().toISOString(),
-    };
+    const updated = await this.repo.updatePaymentSettings(cleanPatch, admin.id);
 
-    // Historical transactions preserve their original merchant snapshots untouched.
     await this.audit.log({
       actor: admin,
       action: 'admin.payment_settings.update',
@@ -531,9 +502,9 @@ export class PaymentsService {
       resourceId: 'hormuud_evc_plus',
       metadata: {
         previousMerchantNumber: previous.merchantReceivingNumber,
-        newMerchantNumber: this.store.paymentSettings.merchantReceivingNumber,
+        newMerchantNumber: updated.merchantReceivingNumber,
         previousStatus: previous.merchantStatus,
-        newStatus: this.store.paymentSettings.merchantStatus,
+        newStatus: updated.merchantStatus,
       },
       ipAddress: ip ?? null,
     });

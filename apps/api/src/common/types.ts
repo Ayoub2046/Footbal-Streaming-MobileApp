@@ -3,7 +3,9 @@ export type RoleSlug =
   | 'admin'
   | 'content_manager'
   | 'support_agent'
+  | 'support'
   | 'customer'
+  | 'user'
   // legacy aliases preserved for compatibility
   | 'channel_ops'
   | 'moderator'
@@ -36,16 +38,20 @@ export interface RoleRecord {
 
 export interface ProfileRecord {
   id: string;
+  authUserId?: string | null;
   roleSlug: RoleSlug;
   fullName: string;
   username: string;
   email: string;
+  phoneNumber?: string | null;
+  phoneVerified?: boolean;
   passwordHash: string;
   avatarUrl: string;
   countryCode: string;
   languageCode: string;
   accountStatus: 'active' | 'suspended';
   emailVerified: boolean;
+  lastLoginAt?: string | null;
   createdAt: string;
 }
 
@@ -181,8 +187,12 @@ export interface ChannelRecord {
   upstreamChannelKey: string;
   streamUrl?: string;
   sourceType: 'LICENSED_PROVIDER' | 'IPTV_ORG_DEV';
+  licenseType?: 'TEST_CHANNEL' | 'LICENSED_CHANNEL';
+  playlistId?: string | null;
+  playlistName?: string | null;
   channelStatus: ChannelLifecycleStatus;
   enabled: boolean;
+  isPublished?: boolean;
   isLive: boolean;
   streamHealth: 'healthy' | 'degraded' | 'offline';
   lastHttpStatus?: number | null;
@@ -389,7 +399,10 @@ export interface AuditLogRecord {
 
 export interface AuthenticatedUser {
   id: string;
+  authUserId?: string;
   email: string;
+  phoneNumber?: string | null;
+  phoneVerified?: boolean;
   fullName: string;
   username: string;
   role: RoleSlug;

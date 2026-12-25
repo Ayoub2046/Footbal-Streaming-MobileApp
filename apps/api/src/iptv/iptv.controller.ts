@@ -17,6 +17,7 @@ import {
   IsString,
   Max,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -24,8 +25,28 @@ import { AuditService } from '../audit/audit.service';
 import { RequestWithUser } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { ChannelRecord } from '../common/types';
-import { DataStoreService } from '../database/data-store.service';
+import { SupabaseRepositoryService } from '../database/supabase-repository.service';
 import { IptvParserService } from './iptv-parser.service';
+
+class CreatePlaylistSourceDto {
+  @IsString()
+  @MinLength(2)
+  name: string;
+
+  @IsString()
+  @MinLength(2)
+  sourceLabel: string;
+
+  @IsOptional()
+  @IsString()
+  playlistUrl?: string;
+
+  @IsIn(['GITHUB_TEST', 'LICENSED_PROVIDER', 'MANUAL_UPLOAD'])
+  sourceKind: 'GITHUB_TEST' | 'LICENSED_PROVIDER' | 'MANUAL_UPLOAD';
+
+  @IsIn(['TEST_CHANNEL', 'LICENSED_CHANNEL'])
+  licenseType: 'TEST_CHANNEL' | 'LICENSED_CHANNEL';
+}
 
 class PreviewM3uDto {
   @IsOptional()
@@ -93,6 +114,14 @@ class ImportM3uBatchDto {
   @IsOptional()
   @IsIn(['LICENSED_PROVIDER', 'IPTV_ORG_DEV'])
   sourceType?: 'LICENSED_PROVIDER' | 'IPTV_ORG_DEV';
+
+  @IsOptional()
+  @IsIn(['TEST_CHANNEL', 'LICENSED_CHANNEL'])
+  licenseType?: 'TEST_CHANNEL' | 'LICENSED_CHANNEL';
+
+  @IsOptional()
+  @IsString()
+  playlistId?: string;
 }
 
 class ValidateStreamDto {
@@ -104,20 +133,66 @@ class ValidateStreamDto {
 export class IptvController {
   constructor(
     private readonly parser: IptvParserService,
-    private readonly store: DataStoreService,
+    private readonly repo: SupabaseRepositoryService,
     private readonly audit: AuditService
   ) {}
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
+  @Get('playlists')
+  async listPlaylists() {
+    const items = await this.repo.listPlaylists();
+    return {
+      total: items.length,
+      items,
+      licensingNotice:
+        'Public GitHub M3U repositories are for development/testing ONLY. Always separate TEST CHANNEL entries from LICENSED CHANNEL sources.',
+    };
+  }
+
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
+  @Post('playlists')
+  async createPlaylist(
+    @Body() dto: CreatePlaylistSourceDto,
+    @Req() req: RequestWithUser
+  ) {
+    if (dto.playlistUrl) {
+      const safe = this.parser.isSafePublicStreamUrl(dto.playlistUrl);
+      if (!safe.safe) {
+        throw new BadRequestException(safe.reason ?? 'Unsafe playlist URL blocked by SSRF policy.');
+      }
+    }
+    const created = await this.repo.createPlaylist({
+      name: dto.name.trim(),
+      sourceLabel: dto.sourceLabel.trim(),
+      playlistUrl: dto.playlistUrl?.trim() ?? null,
+      sourceKind: dto.sourceKind,
+      licenseType: dto.licenseType,
+      createdBy: req.user?.id ?? null,
+    });
+    await this.audit.log({
+      actor: req.user,
+      action: 'admin.iptv.playlist_create',
+      resourceType: 'channel_playlist',
+      resourceId: created.id,
+      metadata: { name: created.name, licenseType: created.licenseType },
+      ipAddress: req.ip ?? null,
+    });
+    return created;
+  }
+
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Post('preview')
   async previewPlaylist(@Body() dto: PreviewM3uDto) {
     if (dto.rawM3uContent?.trim()) {
+      if (dto.rawM3uContent.length > 5_000_000) {
+        throw new BadRequestException('Uploaded M3U content exceeds maximum allowed 5MB limit.');
+      }
       const parsed = this.parser.parseM3u(dto.rawM3uContent, dto.limit ?? 50);
       return {
         ...parsed,
         sourceUrl: 'inline-m3u-upload',
         licensingNotice:
-          'DEVELOPMENT/TESTING SOURCE ONLY: Validate streams and confirm commercial licensing before approving channels.',
+          'TEST CHANNEL SOURCE ONLY: Validate streams and confirm commercial licensing before publishing.',
       };
     }
 
@@ -130,13 +205,13 @@ export class IptvController {
     });
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Post('validate-url')
   async validateSingleUrl(@Body() dto: ValidateStreamDto) {
     return this.parser.validateStreamUrl(dto.streamUrl);
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Post('import')
   async importEntries(
     @Body() dto: ImportM3uBatchDto,
@@ -146,14 +221,20 @@ export class IptvController {
       throw new BadRequestException('Provide at least one M3U channel entry to import.');
     }
 
+    const existingChannels = await this.repo.listChannels({ publicOnly: false });
     const existingUrls = new Set(
-      this.store.channels.map((c) => c.streamUrl).filter(Boolean)
+      existingChannels.map((c) => c.streamUrl).filter(Boolean)
     );
     const created: ChannelRecord[] = [];
     let skippedDuplicates = 0;
     let skippedInvalid = 0;
 
-    for (const [idx, item] of dto.entries.entries()) {
+    const sourceType = dto.sourceType ?? 'IPTV_ORG_DEV';
+    const licenseType =
+      dto.licenseType ??
+      (sourceType === 'LICENSED_PROVIDER' ? 'LICENSED_CHANNEL' : 'TEST_CHANNEL');
+
+    for (const item of dto.entries) {
       const check = this.parser.isSafePublicStreamUrl(item.streamUrl);
       if (!check.safe) {
         skippedInvalid += 1;
@@ -165,49 +246,23 @@ export class IptvController {
       }
       existingUrls.add(item.streamUrl);
 
-      const slug = `${item.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')}-${Date.now().toString().slice(-4)}${idx}`;
-
-      const ch: ChannelRecord = {
-        id: `ch_m3u_${Date.now()}_${idx}`,
-        slug,
-        providerId: 'prov_iptv_org_dev',
+      const ch = await this.repo.createChannel({
+        name: item.name,
         category: item.category,
-        name: item.name.trim(),
-        shortCode: item.name
-          .split(/\s+/)
-          .map((w) => w[0])
-          .join('')
-          .slice(0, 4)
-          .toUpperCase() || 'TV',
-        logoUrl: item.logoUrl,
-        brandColor: '#7C3AED',
-        secondaryColor: '#2563EB',
         country: item.country || 'International',
         language: item.language || 'International',
         groupTitle: item.groupTitle || item.category,
+        logoUrl: item.logoUrl,
         accessTier: item.accessTier ?? 'FREE',
-        availableTerritories: ['Global'],
-        upstreamChannelKey: `iptv/${slug}/stream.m3u8`,
+        playlistId: dto.playlistId ?? null,
         streamUrl: item.streamUrl,
-        sourceType: dto.sourceType ?? 'IPTV_ORG_DEV',
-        channelStatus: 'UNTESTED', // Must be tested and approved before appearing to mobile users
+        sourceType,
+        licenseType,
+        channelStatus: 'UNTESTED', // Must be tested and approved before publishing to mobile
         enabled: false,
-        isLive: false,
-        streamHealth: 'offline',
-        lastHttpStatus: null,
-        lastValidationError: null,
-        lastTestedAt: null,
-        bitrateKbps: 0,
-        viewerCount: 0,
-        currentProgram: `${item.name.trim()} — Live Stream`,
-        epg: [],
-      };
+      });
 
       created.push(ch);
-      this.store.channels.unshift(ch);
     }
 
     await this.audit.log({
@@ -218,7 +273,8 @@ export class IptvController {
         importedCount: created.length,
         skippedDuplicates,
         skippedInvalid,
-        sourceType: dto.sourceType ?? 'IPTV_ORG_DEV',
+        sourceType,
+        licenseType,
       },
       ipAddress: req.ip ?? null,
     });
@@ -231,10 +287,10 @@ export class IptvController {
     };
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Post('channels/:id/test')
   async testChannel(@Param('id') id: string, @Req() req: RequestWithUser) {
-    const channel = this.store.channels.find((c) => c.id === id);
+    const channel = await this.repo.getChannelByIdOrSlug(id, false);
     if (!channel) throw new NotFoundException(`Channel "${id}" not found.`);
 
     const targetUrl = channel.streamUrl;
@@ -243,12 +299,14 @@ export class IptvController {
     }
 
     const probe = await this.parser.validateStreamUrl(targetUrl);
-    channel.channelStatus = probe.channelStatus;
-    channel.streamHealth = probe.streamHealth;
-    channel.lastHttpStatus = probe.httpStatus;
-    channel.lastValidationError = probe.error;
-    channel.lastTestedAt = new Date().toISOString();
-    channel.bitrateKbps = probe.channelStatus === 'ACTIVE' ? 4800 : 0;
+    const updated = await this.repo.updateChannel(channel.id, {
+      channelStatus: probe.channelStatus,
+      streamHealth: probe.streamHealth,
+      lastHttpStatus: probe.httpStatus,
+      lastValidationError: probe.error,
+      lastTestedAt: new Date().toISOString(),
+      bitrateKbps: probe.channelStatus === 'ACTIVE' ? 4800 : 0,
+    });
 
     await this.audit.log({
       actor: req.user,
@@ -263,64 +321,55 @@ export class IptvController {
       ipAddress: req.ip ?? null,
     });
 
-    return { channel, probe };
+    return { channel: updated ?? channel, probe };
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Post('channels/:id/approve')
   async approveChannel(@Param('id') id: string, @Req() req: RequestWithUser) {
-    const channel = this.store.channels.find((c) => c.id === id);
-    if (!channel) throw new NotFoundException(`Channel "${id}" not found.`);
-
-    channel.channelStatus = 'ACTIVE';
-    channel.enabled = true;
-    channel.isLive = true;
-    channel.streamHealth = 'healthy';
+    const updated = await this.repo.updateChannel(id, {
+      channelStatus: 'ACTIVE',
+      enabled: true,
+      streamHealth: 'healthy',
+    });
+    if (!updated) throw new NotFoundException(`Channel "${id}" not found.`);
 
     await this.audit.log({
       actor: req.user,
       action: 'admin.channels.approve',
       resourceType: 'channel',
-      resourceId: channel.id,
+      resourceId: updated.id,
       ipAddress: req.ip ?? null,
     });
 
-    return channel;
+    return updated;
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Post('channels/:id/block')
   async blockChannel(@Param('id') id: string, @Req() req: RequestWithUser) {
-    const channel = this.store.channels.find((c) => c.id === id);
-    if (!channel) throw new NotFoundException(`Channel "${id}" not found.`);
-
-    channel.channelStatus = 'BLOCKED';
-    channel.enabled = false;
-    channel.isLive = false;
-    channel.streamHealth = 'offline';
+    const updated = await this.repo.updateChannel(id, {
+      channelStatus: 'BLOCKED',
+      enabled: false,
+      streamHealth: 'offline',
+    });
+    if (!updated) throw new NotFoundException(`Channel "${id}" not found.`);
 
     await this.audit.log({
       actor: req.user,
       action: 'admin.channels.block',
       resourceType: 'channel',
-      resourceId: channel.id,
+      resourceId: updated.id,
       ipAddress: req.ip ?? null,
     });
 
-    return channel;
+    return updated;
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Delete('channels/invalid')
   async removeInvalidChannels(@Req() req: RequestWithUser) {
-    const before = this.store.channels.length;
-    for (let i = this.store.channels.length - 1; i >= 0; i--) {
-      const ch = this.store.channels[i];
-      if (ch.channelStatus === 'OFFLINE' || ch.channelStatus === 'BLOCKED') {
-        this.store.channels.splice(i, 1);
-      }
-    }
-    const removed = before - this.store.channels.length;
+    const removed = await this.repo.purgeInvalidChannels();
 
     await this.audit.log({
       actor: req.user,
@@ -333,9 +382,10 @@ export class IptvController {
     return { removed };
   }
 
-  @Roles('super_admin', 'admin', 'channel_ops')
+  @Roles('super_admin', 'admin', 'content_manager', 'channel_ops')
   @Get('health-summary')
-  getHealthSummary() {
+  async getHealthSummary() {
+    const channels = await this.repo.listChannels({ publicOnly: false });
     const counts = {
       ACTIVE: 0,
       OFFLINE: 0,
@@ -343,13 +393,13 @@ export class IptvController {
       BLOCKED: 0,
       NEEDS_REVIEW: 0,
     };
-    for (const ch of this.store.channels) {
+    for (const ch of channels) {
       counts[ch.channelStatus] += 1;
     }
     return {
-      total: this.store.channels.length,
+      total: channels.length,
       counts,
-      channels: this.store.channels,
+      channels,
     };
   }
 }

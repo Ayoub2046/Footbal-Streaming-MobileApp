@@ -11,6 +11,49 @@ import {
 import { Type } from 'class-transformer';
 import { AccessTier } from '../common/types';
 
+export class CreateChannelDto {
+  @IsString()
+  @MinLength(2)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  shortCode?: string;
+
+  @IsIn(['Sports', 'News', 'Entertainment', 'Kids', 'Documentary'])
+  category: 'Sports' | 'News' | 'Entertainment' | 'Kids' | 'Documentary';
+
+  @IsString()
+  country: string;
+
+  @IsOptional()
+  @IsString()
+  language?: string;
+
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  streamUrl?: string;
+
+  @IsIn(['FREE', 'PREMIUM'])
+  accessTier: AccessTier;
+
+  @IsOptional()
+  @IsIn(['TEST_CHANNEL', 'LICENSED_CHANNEL'])
+  licenseType?: 'TEST_CHANNEL' | 'LICENSED_CHANNEL';
+
+  @IsOptional()
+  @IsString()
+  playlistId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+}
+
 export class ImportChannelItemDto {
   @IsString()
   @MinLength(2)
@@ -32,6 +75,10 @@ export class ImportChannelItemDto {
   @IsOptional()
   @IsString()
   upstreamChannelKey?: string;
+
+  @IsOptional()
+  @IsString()
+  streamUrl?: string;
 }
 
 export class ImportChannelsDto {
@@ -59,8 +106,28 @@ export class UpdateChannelDto {
   country?: string;
 
   @IsOptional()
+  @IsString()
+  language?: string;
+
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  streamUrl?: string;
+
+  @IsOptional()
   @IsIn(['FREE', 'PREMIUM'])
   accessTier?: AccessTier;
+
+  @IsOptional()
+  @IsIn(['TEST_CHANNEL', 'LICENSED_CHANNEL'])
+  licenseType?: 'TEST_CHANNEL' | 'LICENSED_CHANNEL';
+
+  @IsOptional()
+  @IsString()
+  playlistId?: string;
 
   @IsOptional()
   @IsBoolean()

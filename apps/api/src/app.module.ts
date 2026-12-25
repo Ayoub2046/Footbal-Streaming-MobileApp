@@ -6,13 +6,17 @@ import { AuthService } from './auth/auth.service';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { ChannelsController } from './channels/channels.controller';
-import { DataStoreService } from './database/data-store.service';
+import { SupabaseRepositoryService } from './database/supabase-repository.service';
 import { SupabaseService } from './database/supabase.service';
 import { EntitlementsController } from './entitlements/entitlements.controller';
 import { EntitlementsService } from './entitlements/entitlements.service';
 import { HealthController } from './health.controller';
 import { IptvController } from './iptv/iptv.controller';
 import { IptvParserService } from './iptv/iptv-parser.service';
+import { DevMockSmsProvider } from './modules/sms/dev-mock-sms.provider';
+import { HormuudSmsProvider } from './modules/sms/hormuud-sms.provider';
+import { SmsController } from './modules/sms/sms.controller';
+import { SmsService } from './modules/sms/sms.service';
 import { MoviesController } from './movies/movies.controller';
 import { EvcProviderAdapter } from './payments/evc-provider.adapter';
 import { PaymentsController } from './payments/payments.controller';
@@ -33,11 +37,15 @@ import { UsersController } from './users/users.controller';
     UsersController,
     EntitlementsController,
     PaymentsController,
+    SmsController,
   ],
   providers: [
     SupabaseService,
-    DataStoreService,
+    SupabaseRepositoryService,
     AuditService,
+    HormuudSmsProvider,
+    DevMockSmsProvider,
+    SmsService,
     AuthService,
     EntitlementsService,
     EvcProviderAdapter,

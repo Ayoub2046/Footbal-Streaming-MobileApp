@@ -6,8 +6,8 @@ import {
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { createSignedMediaUrl } from '../common/crypto.util';
-import { AuthenticatedUser, DownloadRecord } from '../common/types';
-import { DataStoreService } from '../database/data-store.service';
+import { AuthenticatedUser } from '../common/types';
+import { SupabaseRepositoryService } from '../database/supabase-repository.service';
 import { AuthorizeDownloadDto, AuthorizePlaybackDto } from './entitlements.dto';
 
 const PLAYBACK_CDN_BASE =
@@ -16,25 +16,25 @@ const PLAYBACK_CDN_BASE =
 @Injectable()
 export class EntitlementsService {
   constructor(
-    private readonly store: DataStoreService,
+    private readonly repo: SupabaseRepositoryService,
     private readonly audit: AuditService
   ) {}
 
-  private registerOrVerifyDevice(
+  private async registerOrVerifyDevice(
     user: AuthenticatedUser,
     fingerprint?: string,
     platform: 'android' | 'ios' | 'web' = 'android'
-  ): string | null {
+  ): Promise<string | null> {
     if (!fingerprint) return null;
-    const { plan } = this.store.getActiveSubscription(user.id);
-    const activeDevices = this.store.devices.filter(
-      (d) => d.profileId === user.id && !d.isRevoked
-    );
+    const [{ plan }, activeDevices] = await Promise.all([
+      this.repo.getActiveSubscription(user.id),
+      this.repo.listDevices(user.id),
+    ]);
 
     const existing = activeDevices.find((d) => d.deviceFingerprint === fingerprint);
     if (existing) {
-      existing.lastActiveAt = new Date().toISOString();
-      return existing.id;
+      const updated = await this.repo.upsertDevice(user.id, fingerprint, platform);
+      return updated.id;
     }
 
     if (activeDevices.length >= plan.maxConcurrentDevices) {
@@ -43,16 +43,7 @@ export class EntitlementsService {
       );
     }
 
-    const created = {
-      id: `dev_${Date.now()}`,
-      profileId: user.id,
-      deviceFingerprint: fingerprint,
-      deviceName: `${platform.toUpperCase()} Client`,
-      platform,
-      lastActiveAt: new Date().toISOString(),
-      isRevoked: false,
-    };
-    this.store.devices.push(created);
+    const created = await this.repo.upsertDevice(user.id, fingerprint, platform);
     return created.id;
   }
 
@@ -78,8 +69,8 @@ export class EntitlementsService {
     ip?: string
   ) {
     const territory = (dto.territoryCode ?? user.countryCode ?? 'SO').toUpperCase();
-    const { plan, isPremiumActive } = this.store.getActiveSubscription(user.id);
-    const deviceId = this.registerOrVerifyDevice(
+    const { plan, isPremiumActive } = await this.repo.getActiveSubscription(user.id);
+    const deviceId = await this.registerOrVerifyDevice(
       user,
       dto.deviceFingerprint,
       dto.platform ?? 'android'
@@ -90,13 +81,15 @@ export class EntitlementsService {
     let ttlSeconds = 1800;
     let drmProtected = false;
     let adaptiveBitrate = true;
+    let canonicalContentId = dto.contentId;
 
     if (dto.contentType === 'movie') {
-      const movie = this.store.movies.find((m) => m.id === dto.contentId);
-      if (!movie || !movie.published) {
+      const movie = await this.repo.getMovieByIdOrSlug(dto.contentId, true);
+      if (!movie) {
         throw new NotFoundException('Movie not found or not published.');
       }
 
+      canonicalContentId = movie.id;
       this.assertAvailabilityWindow(movie.availableFrom, movie.availableUntil);
 
       const territoryAllowed =
@@ -117,20 +110,23 @@ export class EntitlementsService {
         );
       }
 
-      const asset = this.store.mediaAssets.find((a) => a.id === movie.mediaAssetId);
+      const asset = movie.mediaAssetId
+        ? await this.repo.getMediaAsset(movie.mediaAssetId)
+        : null;
       resourcePath = asset?.hlsManifestKey ?? `vod/${movie.id}/master.m3u8`;
       playableMediaUrl =
         movie.streamUrl ??
         'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4';
       drmProtected = movie.drmProtected;
       ttlSeconds = 3600;
-      movie.viewsCount += 1;
+      await this.repo.incrementMovieCounter(movie.id, 'views_count');
     } else if (dto.contentType === 'channel') {
-      const channel = this.store.channels.find((c) => c.id === dto.contentId);
-      if (!channel || !channel.enabled || channel.channelStatus !== 'ACTIVE') {
+      const channel = await this.repo.getChannelByIdOrSlug(dto.contentId, true);
+      if (!channel) {
         throw new NotFoundException('Channel not found, disabled, or not approved.');
       }
 
+      canonicalContentId = channel.id;
       const territoryAllowed =
         channel.availableTerritories.includes('Global') ||
         channel.availableTerritories.includes(territory);
@@ -153,26 +149,19 @@ export class EntitlementsService {
       ttlSeconds = 900;
       adaptiveBitrate = true;
     } else {
-      const parentSeries = this.store.series.find((s) =>
-        s.seasons.some((sn) => sn.episodes.some((e) => e.id === dto.contentId))
-      );
-      if (!parentSeries || !parentSeries.published) {
-        throw new NotFoundException('Episode not found.');
+      const found = await this.repo.findEpisodeWithSeries(dto.contentId);
+      if (!found || !found.series.published || !found.episode.published) {
+        throw new NotFoundException('Episode not found or unpublished.');
       }
-      const ep = parentSeries.seasons
-        .flatMap((sn) => sn.episodes)
-        .find((e) => e.id === dto.contentId);
-      if (!ep || !ep.published) {
-        throw new NotFoundException('Episode is unpublished.');
-      }
-      if (parentSeries.accessTier === 'PREMIUM' && !isPremiumActive) {
+      canonicalContentId = found.episode.id;
+      if (found.series.accessTier === 'PREMIUM' && !isPremiumActive) {
         throw new ForbiddenException(
-          `An active Premium subscription is required to stream ${parentSeries.title}.`
+          `An active Premium subscription is required to stream ${found.series.title}.`
         );
       }
-      resourcePath = ep.mediaAssetKey;
+      resourcePath = found.episode.mediaAssetKey;
       playableMediaUrl =
-        ep.streamUrl ??
+        found.episode.streamUrl ??
         'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
       ttlSeconds = 3600;
     }
@@ -185,26 +174,22 @@ export class EntitlementsService {
       ttlSeconds,
     });
 
-    const entitlement = {
-      id: `ent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    const entitlement = await this.repo.createPlaybackEntitlement({
       profileId: user.id,
       deviceId,
       contentType: dto.contentType,
-      contentId: dto.contentId,
-      entitlementMode: 'stream' as const,
+      contentId: canonicalContentId,
+      entitlementMode: 'stream',
       signedTokenHash: signed.signatureHash,
       territoryCode: territory,
       expiresAt: signed.expiresAt,
-      revoked: false,
-      createdAt: new Date().toISOString(),
-    };
-    this.store.playbackEntitlements.unshift(entitlement);
+    });
 
     await this.audit.log({
       actor: user,
       action: 'playback.authorize',
       resourceType: dto.contentType,
-      resourceId: dto.contentId,
+      resourceId: canonicalContentId,
       metadata: { territory, plan: plan.code, entitlementId: entitlement.id },
       ipAddress: ip ?? null,
     });
@@ -213,7 +198,7 @@ export class EntitlementsService {
       authorized: true,
       entitlementId: entitlement.id,
       contentType: dto.contentType,
-      contentId: dto.contentId,
+      contentId: canonicalContentId,
       signedStreamUrl: signed.signedUrl,
       playableStreamUrl: playableMediaUrl,
       expiresAt: signed.expiresAt,
@@ -234,14 +219,14 @@ export class EntitlementsService {
       );
     }
 
-    const movie = this.store.movies.find((m) => m.id === dto.contentId);
-    if (!movie || !movie.published) {
+    const movie = await this.repo.getMovieByIdOrSlug(dto.contentId, true);
+    if (!movie) {
       throw new NotFoundException('Movie not found or not published.');
     }
 
     const territory = (dto.territoryCode ?? user.countryCode ?? 'SO').toUpperCase();
-    const { plan, isPremiumActive } = this.store.getActiveSubscription(user.id);
-    const deviceId = this.registerOrVerifyDevice(
+    const { plan, isPremiumActive } = await this.repo.getActiveSubscription(user.id);
+    const deviceId = await this.registerOrVerifyDevice(
       user,
       dto.deviceFingerprint,
       dto.platform ?? 'android'
@@ -270,10 +255,10 @@ export class EntitlementsService {
       );
     }
 
-    const activeUserDownloads = this.store.downloads.filter(
+    const userDownloads = await this.repo.listDownloads(user.id);
+    const activeUserDownloads = userDownloads.filter(
       (d) =>
-        d.profileId === user.id &&
-        (d.status === 'authorized' || d.status === 'downloading' || d.status === 'completed')
+        d.status === 'authorized' || d.status === 'downloading' || d.status === 'completed'
     );
 
     const alreadyOwned = activeUserDownloads.find((d) => d.movieId === movie.id);
@@ -283,7 +268,9 @@ export class EntitlementsService {
       );
     }
 
-    const asset = this.store.mediaAssets.find((a) => a.id === movie.mediaAssetId);
+    const asset = movie.mediaAssetId
+      ? await this.repo.getMediaAsset(movie.mediaAssetId)
+      : null;
     const packagePath =
       asset?.offlinePackageKey ?? `offline-drm/${movie.id}/protected.mp4`;
 
@@ -301,9 +288,7 @@ export class EntitlementsService {
         ).toISOString()
       : null;
 
-    const entitlementId = `ent_dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    this.store.playbackEntitlements.unshift({
-      id: entitlementId,
+    const entitlement = await this.repo.createPlaybackEntitlement({
       profileId: user.id,
       deviceId,
       contentType: 'movie',
@@ -312,27 +297,22 @@ export class EntitlementsService {
       signedTokenHash: signed.signatureHash,
       territoryCode: territory,
       expiresAt: licenseExpiresAt ?? signed.expiresAt,
-      revoked: false,
-      createdAt: new Date().toISOString(),
     });
 
-    const downloadRecord: DownloadRecord = {
-      id: `dl_${Date.now()}`,
-      profileId: user.id,
-      deviceId,
-      movieId: movie.id,
-      movieTitle: movie.title,
-      posterUrl: movie.posterUrl,
-      entitlementId,
-      status: 'authorized',
-      fileSizeMb: movie.fileSizeMb,
-      drmLicenseExpiresAt: licenseExpiresAt,
-      downloadedAt: new Date().toISOString(),
-    };
-
+    let downloadId = alreadyOwned?.id;
     if (!alreadyOwned) {
-      this.store.downloads.unshift(downloadRecord);
-      movie.downloadsCount += 1;
+      const createdDl = await this.repo.createDownload({
+        profileId: user.id,
+        deviceId,
+        movieId: movie.id,
+        movieTitle: movie.title,
+        posterUrl: movie.posterUrl,
+        entitlementId: entitlement.id,
+        fileSizeMb: movie.fileSizeMb,
+        drmLicenseExpiresAt: licenseExpiresAt,
+      });
+      downloadId = createdDl.id;
+      await this.repo.incrementMovieCounter(movie.id, 'downloads_count');
     }
 
     await this.audit.log({
@@ -351,8 +331,8 @@ export class EntitlementsService {
 
     return {
       authorized: true,
-      downloadId: alreadyOwned?.id ?? downloadRecord.id,
-      entitlementId,
+      downloadId,
+      entitlementId: entitlement.id,
       movieId: movie.id,
       signedDownloadUrl: signed.signedUrl,
       downloadMediaUrl:
