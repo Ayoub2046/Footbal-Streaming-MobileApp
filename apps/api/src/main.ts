@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import type { IncomingMessage } from 'http';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { json, urlencoded } from 'express';
+import { json, raw, urlencoded } from 'express';
 import { AppModule } from './app.module';
 import {
   apiRateLimitMiddleware,
@@ -15,7 +15,16 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api');
 
-  // Strict payload size limits to prevent large-body DoS (video uploads use pre-signed direct URLs)
+  // Allow direct binary uploads (video clips & branding images up to 52 MB) ONLY on the admin storage upload route
+  app.use(
+    '/api/admin/storage/upload',
+    raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp'],
+      limit: '52mb',
+    })
+  );
+
+  // Strict payload size limits on all normal JSON endpoints to prevent large-body DoS
   app.use(
     json({
       limit: '1mb',

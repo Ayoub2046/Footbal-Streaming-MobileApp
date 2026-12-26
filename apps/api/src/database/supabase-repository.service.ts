@@ -584,7 +584,11 @@ export class SupabaseRepositoryService {
       posterUrl: row.poster_url ?? '/images/poster-mogadishu.jpg',
       backdropUrl: row.backdrop_url ?? row.poster_url ?? '/images/poster-horizon.jpg',
       trailerUrl: row.trailer_url ?? '',
-      streamUrl: row.stream_url ?? DEFAULT_SAMPLE_STREAM,
+      streamUrl:
+        row.stream_url ||
+        (typeof row.trailer_url === 'string' && row.trailer_url.startsWith('http')
+          ? row.trailer_url
+          : DEFAULT_SAMPLE_STREAM),
       genre: genres[0],
       genres,
       releaseYear: Number(row.release_year ?? 2026),
@@ -694,7 +698,10 @@ export class SupabaseRepositoryService {
       description: String(input.description ?? '').trim(),
       poster_url: input.posterUrl ?? '/images/poster-mogadishu.jpg',
       backdrop_url: input.backdropUrl ?? input.posterUrl ?? '/images/poster-horizon.jpg',
-      trailer_url: input.trailerUrl ?? '',
+      trailer_url:
+        input.streamUrl && !this.supabase.capabilities.moviesHasStreamUrl
+          ? input.streamUrl
+          : input.trailerUrl ?? '',
       genres,
       release_year: Number(input.releaseYear ?? 2026),
       duration_minutes: Number(input.durationMinutes ?? 90),
@@ -747,6 +754,13 @@ export class SupabaseRepositoryService {
     if (dto.posterUrl !== undefined) patch.poster_url = dto.posterUrl;
     if (dto.backdropUrl !== undefined) patch.backdrop_url = dto.backdropUrl;
     if (dto.trailerUrl !== undefined) patch.trailer_url = dto.trailerUrl;
+    if (dto.streamUrl !== undefined) {
+      if (this.supabase.capabilities.moviesHasStreamUrl) {
+        patch.stream_url = dto.streamUrl;
+      } else {
+        patch.trailer_url = dto.streamUrl;
+      }
+    }
     if (dto.genres !== undefined) patch.genres = dto.genres;
     if (dto.genre !== undefined && dto.genres === undefined) patch.genres = [dto.genre];
     if (dto.releaseYear !== undefined) patch.release_year = dto.releaseYear;

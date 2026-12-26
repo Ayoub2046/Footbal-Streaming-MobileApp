@@ -68,6 +68,8 @@ export const API_ENDPOINTS = {
   logout: '/api/auth/logout',
   forgotPassword: '/api/auth/forgot-password',
   resetPassword: '/api/auth/reset-password',
+  changePassword: '/api/auth/change-password',
+  appConfig: '/api/app-config',
   channels: '/api/channels',
   channelById: (id: string) => `/api/channels/${id}`,
   movies: '/api/movies',
@@ -104,6 +106,14 @@ export interface BackendUserProfile {
     status: string;
     expiresAt: string | null;
   };
+}
+
+export interface AppBrandingConfig {
+  welcomeBackgroundUrl: string;
+  homeBackgroundUrl: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  updatedAt: string;
 }
 
 export interface AuthResponsePayload {
@@ -585,6 +595,98 @@ export class SomStreamApiClient {
     });
   }
 
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+    userEmail?: string
+  ): Promise<{ passwordUpdated: boolean }> {
+    try {
+      const res = await this.request<{
+        passwordUpdated: boolean;
+        accessToken?: string;
+        refreshToken?: string;
+      }>(API_ENDPOINTS.changePassword, {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      if (res.accessToken) await saveSecureToken(res.accessToken);
+      if (res.refreshToken) await saveRefreshToken(res.refreshToken);
+      return { passwordUpdated: Boolean(res.passwordUpdated) };
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+
+      // Direct Live Supabase Auth HTTPS password update fallback
+      const storedToken = await getSecureToken();
+      let email = userEmail?.trim().toLowerCase() ?? '';
+      if (!email && storedToken) {
+        const sbUser = await this.supabaseFetch<any>('/auth/v1/user', {
+          accessToken: storedToken,
+        });
+        email = String(sbUser?.email ?? '').toLowerCase();
+      }
+      if (!email) {
+        throw new Error('Please sign in again before changing your password.');
+      }
+
+      // 1. Verify current password directly with Supabase Auth
+      let verifiedToken = '';
+      try {
+        const verifyRes = await this.supabaseFetch<any>(
+          '/auth/v1/token?grant_type=password',
+          {
+            method: 'POST',
+            body: JSON.stringify({ email, password: currentPassword }),
+          }
+        );
+        verifiedToken = verifyRes.access_token;
+      } catch {
+        throw new Error('Current password is incorrect.');
+      }
+
+      // 2. Update the user password in Supabase Auth
+      await this.supabaseFetch<any>('/auth/v1/user', {
+        method: 'PUT',
+        accessToken: verifiedToken,
+        body: JSON.stringify({ password: newPassword }),
+      });
+
+      // 3. Re-authenticate with the new password so stored session tokens stay valid
+      const freshRes = await this.supabaseFetch<any>(
+        '/auth/v1/token?grant_type=password',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email, password: newPassword }),
+        }
+      );
+      if (freshRes?.access_token) await saveSecureToken(freshRes.access_token);
+      if (freshRes?.refresh_token) await saveRefreshToken(freshRes.refresh_token);
+
+      return { passwordUpdated: true };
+    }
+  }
+
+  async fetchAppBranding(): Promise<AppBrandingConfig | null> {
+    try {
+      return await this.request<AppBrandingConfig>(API_ENDPOINTS.appConfig, {
+        skipAuth: true,
+        timeoutMs: 5000,
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) return null;
+      const cfg = getSupabasePublicConfig();
+      if (!cfg) return null;
+      try {
+        const res = await fetch(
+          `${cfg.url}/storage/v1/object/public/somstream-media/config/branding.json?t=${Date.now()}`
+        );
+        if (!res.ok) return null;
+        return (await res.json()) as AppBrandingConfig;
+      } catch {
+        return null;
+      }
+    }
+  }
+
   async authorizePlayback(
     contentType: 'movie' | 'episode' | 'channel',
     contentId: string,
@@ -702,7 +804,11 @@ export class SomStreamApiClient {
         posterUrl: r.poster_url,
         backdropUrl: r.backdrop_url,
         trailerUrl: r.trailer_url,
-        streamUrl: r.stream_url,
+        streamUrl:
+          r.stream_url ||
+          (typeof r.trailer_url === 'string' && r.trailer_url.startsWith('http')
+            ? r.trailer_url
+            : undefined),
         genre: r.genres?.[0] ?? 'Drama',
         genres: r.genres ?? ['Drama'],
         releaseYear: r.release_year,

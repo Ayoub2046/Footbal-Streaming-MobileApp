@@ -15,6 +15,7 @@ import { SupabaseRepositoryService } from '../database/supabase-repository.servi
 import { SupabaseService } from '../database/supabase.service';
 import { SmsService } from '../modules/sms/sms.service';
 import {
+  ChangePasswordDto,
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
@@ -679,6 +680,66 @@ export class AuthService {
     });
 
     return { passwordUpdated: true };
+  }
+
+  async changePassword(
+    user: AuthenticatedUser,
+    dto: ChangePasswordDto,
+    ip?: string
+  ) {
+    if (dto.currentPassword === dto.newPassword) {
+      throw new BadRequestException(
+        'New password must be different from your current password.'
+      );
+    }
+
+    const profile = await this.repo.findProfileById(user.id);
+    const authUserId = profile?.authUserId ?? user.authUserId;
+    const email = profile?.email ?? user.email;
+    if (!authUserId || !email) {
+      throw new UnauthorizedException('User authentication record not found.');
+    }
+
+    // 1. Verify current password against Supabase Auth
+    const verifyClient = this.supabase.createEphemeralAuthClient();
+    const { error: verifyErr } = await verifyClient.auth.signInWithPassword({
+      email,
+      password: dto.currentPassword,
+    });
+    if (verifyErr) {
+      throw new BadRequestException('Current password is incorrect.');
+    }
+
+    // 2. Update password in Supabase Auth via Admin API
+    const sbAdmin = this.supabase.getRequiredClient();
+    const { error: updateErr } = await sbAdmin.auth.admin.updateUserById(authUserId, {
+      password: dto.newPassword,
+    });
+    if (updateErr) {
+      throw new BadRequestException(`Failed updating password: ${updateErr.message}`);
+    }
+
+    // 3. Issue a fresh session signed with the new password
+    const refreshClient = this.supabase.createEphemeralAuthClient();
+    const { data: freshSession } = await refreshClient.auth.signInWithPassword({
+      email,
+      password: dto.newPassword,
+    });
+
+    await this.audit.log({
+      actor: user,
+      action: 'auth.password_changed',
+      resourceType: 'profile',
+      resourceId: user.id,
+      metadata: { email },
+      ipAddress: ip ?? null,
+    });
+
+    return {
+      passwordUpdated: true,
+      accessToken: freshSession?.session?.access_token,
+      refreshToken: freshSession?.session?.refresh_token,
+    };
   }
 
   async sanitizeProfile(profile: ProfileRecord) {

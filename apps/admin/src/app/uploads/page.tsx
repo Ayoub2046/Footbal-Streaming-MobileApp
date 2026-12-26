@@ -18,6 +18,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import React, { useEffect, useRef, useState } from 'react';
 import { StatusBadge } from '@/components/StatusBadge';
+import { adminUploadMediaFile } from '@/services/apiClient';
 import {
   allocateMockPresignedSession,
   formatMb,
@@ -60,11 +61,15 @@ export default function MovieUploadsPage() {
   const backdropInputRef = useRef<HTMLInputElement>(null);
 
   const [dragging, setDragging] = useState(false);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [posterFile, setPosterFile] = useState<File | null>(null);
+  const [backdropFile, setBackdropFile] = useState<File | null>(null);
+  const [uploadingNow, setUploadingNow] = useState(false);
   const [selectedFile, setSelectedFile] = useState<{ name: string; sizeMb: number }>(
     () =>
       pendingQuickFile ?? {
-        name: 'somstream_feature_master_1080p.mp4',
-        sizeMb: 1420,
+        name: 'No video selected yet (pick an MP4/WebM/MOV clip)',
+        sizeMb: 1,
       }
   );
   const [fileError, setFileError] = useState('');
@@ -120,8 +125,13 @@ export default function MovieUploadsPage() {
       setFileError(validation.error ?? 'Invalid video file.');
       return;
     }
+    if (file.size > 50 * 1024 * 1024) {
+      setFileError('Direct Supabase Storage clip upload supports files up to 50 MB.');
+      return;
+    }
     setFileError('');
-    const sizeMb = Math.max(45, Math.round(file.size / (1024 * 1024)));
+    setVideoFile(file);
+    const sizeMb = Math.max(1, Math.round(file.size / (1024 * 1024)));
     setSelectedFile({ name: file.name, sizeMb });
     if (!title.trim()) {
       const cleaned = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
@@ -134,6 +144,8 @@ export default function MovieUploadsPage() {
     target: 'poster' | 'backdrop'
   ) => {
     if (!file) return;
+    if (target === 'poster') setPosterFile(file);
+    else setBackdropFile(file);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -164,59 +176,110 @@ export default function MovieUploadsPage() {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setFormBanner({ type: 'err', text: 'Movie title is required before starting upload.' });
       return;
     }
-    if (!description.trim()) {
-      setFormBanner({ type: 'err', text: 'Please provide a movie synopsis/description.' });
-      return;
-    }
+    const cleanDescription =
+      description.trim().length >= 5
+        ? description.trim()
+        : `${title.trim()} — Uploaded via SomStream Admin Dashboard.`;
     if (fileError) {
       setFormBanner({ type: 'err', text: fileError });
       return;
     }
 
-    const session = allocateMockPresignedSession(selectedFile.name);
-    startMovieUpload({
-      title,
-      description,
-      posterUrl,
-      backdropUrl,
-      genre,
-      genres: [genre],
-      releaseYear,
-      durationMinutes,
-      language,
-      subtitles,
-      trailerUrl,
-      accessTier,
-      published,
-      fileName: selectedFile.name,
-      fileSizeMb: selectedFile.sizeMb,
-      simulateError,
-      accessRules: {
-        freeOnline,
-        freeOfflineDownload,
-        premiumOnline,
-        premiumOfflineDownload,
-        downloadExpirationDays,
-        availableTerritories: territories,
-        availableFrom,
-        availableUntil: availableUntil || undefined,
-        drmProtected,
-      },
-    });
+    setUploadingNow(true);
+    setFormBanner(null);
 
-    setFormBanner({
-      type: 'ok',
-      text: `Allocated pre-signed storage session (${session.uploadSessionId}) and queued background transcoding for "${title}".`,
-    });
-    setTitle('');
-    setDescription('');
-    setSimulateError(false);
+    try {
+      let finalStreamUrl = trailerUrl.trim();
+      if (videoFile) {
+        setFormBanner({
+          type: 'ok',
+          text: `Uploading "${videoFile.name}" (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) directly to Supabase Storage...`,
+        });
+        const uploadedVideo = await adminUploadMediaFile(videoFile, 'movies');
+        finalStreamUrl = uploadedVideo.publicUrl;
+      }
+
+      let finalPosterUrl = posterUrl;
+      if (posterFile) {
+        const uploadedPoster = await adminUploadMediaFile(posterFile, 'posters');
+        finalPosterUrl = uploadedPoster.publicUrl;
+      } else if (finalPosterUrl.startsWith('data:')) {
+        finalPosterUrl = '/images/poster-mogadishu.jpg';
+      }
+
+      let finalBackdropUrl = backdropUrl;
+      if (backdropFile) {
+        const uploadedBackdrop = await adminUploadMediaFile(backdropFile, 'posters');
+        finalBackdropUrl = uploadedBackdrop.publicUrl;
+      } else if (finalBackdropUrl.startsWith('data:')) {
+        finalBackdropUrl = finalPosterUrl;
+      }
+
+      const res = await startMovieUpload({
+        title,
+        description: cleanDescription,
+        posterUrl: finalPosterUrl,
+        backdropUrl: finalBackdropUrl,
+        genre,
+        genres: [genre],
+        releaseYear,
+        durationMinutes: Math.max(1, durationMinutes),
+        language,
+        subtitles,
+        trailerUrl: finalStreamUrl,
+        streamUrl: finalStreamUrl,
+        accessTier,
+        published,
+        fileName: videoFile?.name ?? selectedFile.name,
+        fileSizeMb: videoFile
+          ? Math.max(1, Math.round(videoFile.size / (1024 * 1024)))
+          : selectedFile.sizeMb,
+        simulateError,
+        accessRules: {
+          freeOnline,
+          freeOfflineDownload,
+          premiumOnline,
+          premiumOfflineDownload,
+          downloadExpirationDays,
+          availableTerritories: territories,
+          availableFrom,
+          availableUntil: availableUntil || undefined,
+          drmProtected,
+        },
+      });
+
+      if (!res.ok) {
+        setFormBanner({
+          type: 'err',
+          text: res.error ?? 'Failed saving uploaded movie to Supabase.',
+        });
+        return;
+      }
+
+      setFormBanner({
+        type: 'ok',
+        text: `Published "${title}" live to Supabase Storage & Database! Pull down to refresh in the SomStream Mobile App to watch it immediately.`,
+      });
+      setTitle('');
+      setDescription('');
+      setVideoFile(null);
+      setPosterFile(null);
+      setBackdropFile(null);
+      setSimulateError(false);
+    } catch (err) {
+      setFormBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Upload failed. Check that the NestJS API is running on port 4000.',
+      });
+    } finally {
+      setUploadingNow(false);
+    }
   };
 
   const presignedPreview = allocateMockPresignedSession(selectedFile.name);
@@ -710,9 +773,13 @@ export default function MovieUploadsPage() {
 
             <button
               type="submit"
-              className="w-full som-gradient-btn rounded-xl py-3 text-sm font-bold text-white shadow-lg shadow-violet-700/25 cursor-pointer transition"
+              disabled={uploadingNow}
+              className="w-full som-gradient-btn rounded-xl py-3 text-sm font-bold text-white shadow-lg shadow-violet-700/25 cursor-pointer transition disabled:opacity-60 flex items-center justify-center gap-2"
             >
-              Start Background Upload &amp; Encode
+              {uploadingNow ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+              {uploadingNow
+                ? 'Uploading to Supabase Storage...'
+                : 'Upload & Publish Movie Live'}
             </button>
           </div>
         </div>

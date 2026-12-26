@@ -207,6 +207,7 @@ export interface NewMovieUploadInput {
   language: string;
   subtitles: string[];
   trailerUrl: string;
+  streamUrl?: string;
   accessTier: AccessTier;
   published: boolean;
   accessRules: MovieAccessRules;
@@ -251,7 +252,9 @@ interface AdminContextValue {
   signOutAdmin: () => void;
   switchAdminRole: (role: AdminRole) => void;
 
-  startMovieUpload: (input: NewMovieUploadInput) => MovieUploadJob;
+  startMovieUpload: (
+    input: NewMovieUploadInput
+  ) => Promise<{ ok: boolean; error?: string; job: MovieUploadJob }>;
   retryUploadJob: (jobId: string) => void;
   updateMovie: (movieId: string, patch: Partial<AdminMovie>) => void;
   toggleMoviePublish: (movieId: string) => void;
@@ -703,36 +706,15 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const startMovieUpload = useCallback(
-    (input: NewMovieUploadInput): MovieUploadJob => {
+    async (
+      input: NewMovieUploadInput
+    ): Promise<{ ok: boolean; error?: string; job: MovieUploadJob }> => {
       const movieId = `mov_${Date.now()}`;
       const jobId = `job_${Date.now()}`;
-
-      const newMovie: AdminMovie = {
-        id: movieId,
-        title: input.title.trim(),
-        description: input.description.trim(),
-        posterUrl: input.posterUrl || '/images/poster-mogadishu.jpg',
-        backdropUrl: input.backdropUrl || input.posterUrl || '/images/poster-horizon.jpg',
-        genre: input.genre,
-        genres: input.genres.length ? input.genres : [input.genre],
-        releaseYear: input.releaseYear,
-        durationMinutes: input.durationMinutes,
-        language: input.language,
-        subtitles: input.subtitles,
-        trailerUrl: input.trailerUrl,
-        streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-        accessTier: input.accessTier,
-        published: input.published,
-        fileSizeMb: input.fileSizeMb,
-        uploadedBy: currentAdmin.name,
-        uploadedAt: 'Today',
-        encodingStatus: input.simulateError ? 'Failed' : 'Encoding HLS',
-        thumbnailStatus: input.simulateError ? 'Failed' : 'Processing',
-        playbackReady: false,
-        viewsCount: 0,
-        downloadsCount: 0,
-        accessRules: input.accessRules,
-      };
+      const resolvedStreamUrl =
+        input.streamUrl ||
+        input.trailerUrl ||
+        'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
 
       const job: MovieUploadJob = {
         id: jobId,
@@ -740,11 +722,11 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
         title: input.title.trim(),
         fileName: input.fileName,
         fileSizeMb: input.fileSizeMb,
-        progress: input.simulateError ? 44 : 5,
-        stage: input.simulateError ? 'failed' : 'queued',
-        encodingProgress: 0,
-        thumbnailGenerated: false,
-        playbackReady: false,
+        progress: input.simulateError ? 44 : 100,
+        stage: input.simulateError ? 'failed' : 'ready',
+        encodingProgress: input.simulateError ? 0 : 100,
+        thumbnailGenerated: !input.simulateError,
+        playbackReady: !input.simulateError,
         errorMessage: input.simulateError
           ? 'Storage chunk checksum mismatch during multipart upload (simulated failure).'
           : undefined,
@@ -753,11 +735,13 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
         published: input.published,
       };
 
-      setMovies((prev) => [newMovie, ...prev]);
-      setUploadJobs((prev) => [job, ...prev]);
+      if (input.simulateError) {
+        setUploadJobs((prev) => [job, ...prev]);
+        return { ok: false, error: job.errorMessage, job };
+      }
 
-      if (!input.simulateError) {
-        adminApiFetch('/api/admin/movies', {
+      try {
+        await adminApiFetch('/api/admin/movies', {
           method: 'POST',
           body: {
             title: input.title.trim(),
@@ -767,10 +751,11 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
             genre: input.genre,
             genres: input.genres.length ? input.genres : [input.genre],
             releaseYear: input.releaseYear,
-            durationMinutes: input.durationMinutes,
+            durationMinutes: Math.max(1, Number(input.durationMinutes) || 1),
             language: input.language,
             subtitles: input.subtitles,
-            trailerUrl: input.trailerUrl,
+            trailerUrl: input.trailerUrl || resolvedStreamUrl,
+            streamUrl: resolvedStreamUrl,
             accessTier: input.accessTier,
             fileSizeMb: Math.max(1, Math.round(input.fileSizeMb)),
             freeOnlineAllowed: input.accessRules.freeOnline,
@@ -782,12 +767,23 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
             drmProtected: input.accessRules.drmProtected,
             published: input.published,
           },
-        })
-          .then(() => refreshFromDatabase())
-          .catch(() => undefined);
+        });
+        setUploadJobs((prev) => [job, ...prev]);
+        await refreshFromDatabase();
+        return { ok: true, job };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Failed saving movie to Supabase database.';
+        const failedJob: MovieUploadJob = {
+          ...job,
+          stage: 'failed',
+          playbackReady: false,
+          errorMessage: message,
+        };
+        setUploadJobs((prev) => [failedJob, ...prev]);
+        setMovies((prev) => prev.filter((m) => m.id !== movieId));
+        return { ok: false, error: message, job: failedJob };
       }
-
-      return job;
     },
     [currentAdmin.name, refreshFromDatabase]
   );

@@ -52,6 +52,7 @@ export class ChannelsController {
       channelStatus: ch.channelStatus,
       sourceType: ch.sourceType,
       licenseType: ch.licenseType ?? (ch.sourceType === 'LICENSED_PROVIDER' ? 'LICENSED_CHANNEL' : 'TEST_CHANNEL'),
+      ...(ch.accessTier === 'FREE' && ch.streamUrl ? { streamUrl: ch.streamUrl } : {}),
       isLive: ch.isLive,
       viewerCount: ch.viewerCount,
       currentProgram: ch.currentProgram,

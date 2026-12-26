@@ -109,3 +109,13 @@ export class ResetPasswordDto {
   @MinLength(6)
   newPassword: string;
 }
+
+export class ChangePasswordDto {
+  @IsString()
+  @MinLength(4)
+  currentPassword: string;
+
+  @IsString()
+  @MinLength(6)
+  newPassword: string;
+}

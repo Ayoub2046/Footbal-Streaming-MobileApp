@@ -7,7 +7,7 @@ import { EmptyState } from '@/src/components/EmptyState';
 import { PosterCard } from '@/src/components/PosterCard';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { TeamCrest } from '@/src/components/TeamCrest';
-import { MOCK_CHANNELS, MOCK_MOVIES, MOCK_SERIES, MOCK_TEAMS } from '@/src/data/mockData';
+import { MOCK_TEAMS } from '@/src/data/mockData';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
@@ -19,6 +19,9 @@ export default function FavoritesScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const {
+    movies: allMovies,
+    seriesList,
+    liveChannels,
     favoriteMovieIds,
     favoriteSeriesIds,
     favoriteChannelIds,
@@ -29,9 +32,9 @@ export default function FavoritesScreen() {
 
   const [tab, setTab] = useState<FavTab>('Movies');
 
-  const movies = MOCK_MOVIES.filter((m) => favoriteMovieIds.includes(m.id));
-  const series = MOCK_SERIES.filter((s) => favoriteSeriesIds.includes(s.id));
-  const channels = MOCK_CHANNELS.filter((c) => favoriteChannelIds.includes(c.id));
+  const movies = allMovies.filter((m) => favoriteMovieIds.includes(m.id));
+  const series = seriesList.filter((s) => favoriteSeriesIds.includes(s.id));
+  const channels = liveChannels.filter((c) => favoriteChannelIds.includes(c.id));
   const teams = MOCK_TEAMS.filter((t) => favoriteTeamIds.includes(t.id));
 
   const cardWidth = Math.floor((width - 44) / 2);

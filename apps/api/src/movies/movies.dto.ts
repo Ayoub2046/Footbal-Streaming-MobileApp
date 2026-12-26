@@ -82,6 +82,10 @@ export class CreateMovieDto {
 
   @IsOptional()
   @IsString()
+  streamUrl?: string;
+
+  @IsOptional()
+  @IsString()
   mediaAssetId?: string;
 
   @IsIn(['FREE', 'PREMIUM'])
@@ -144,6 +148,22 @@ export class UpdateMovieDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @IsOptional()
+  @IsString()
+  posterUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  backdropUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  trailerUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  streamUrl?: string;
 
   @IsOptional()
   @IsIn(['FREE', 'PREMIUM'])

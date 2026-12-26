@@ -1,13 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -41,47 +42,103 @@ interface HeroSlide {
   detailsRoute: { pathname: any; params?: Record<string, string> };
 }
 
-const HERO_SLIDES: HeroSlide[] = [
-  {
-    id: 'hero_live_ucl',
-    badgeType: 'LIVE',
-    badgeText: 'LIVE',
-    title: 'Continental Champions Cup',
-    subtitle: 'Royal Madrid FC vs Manchester Sky • SomSport HD 1',
-    image: APP_IMAGES.heroChampions,
-    watchRoute: { pathname: '/player', params: { type: 'channel', id: 'ch_somsport_1' } },
-    detailsRoute: { pathname: '/match/match_ucl_1' },
-  },
-  {
-    id: 'hero_free_movie',
-    badgeType: 'FREE',
-    badgeText: 'FREE MOVIE',
-    title: 'Banadir Nights',
-    subtitle: 'Watch Free Online or Download Offline • Drama Thriller',
-    image: APP_IMAGES.posterMogadishu,
-    watchRoute: { pathname: '/player', params: { type: 'movie', id: 'mov_mogadishu_nights' } },
-    detailsRoute: { pathname: '/movie/mov_mogadishu_nights' },
-  },
-  {
-    id: 'hero_series',
-    badgeType: 'SERIES',
-    badgeText: 'NEW SEASON',
-    title: 'Coastal Signal',
-    subtitle: 'Season 2 Episode 1 Now Streaming • Free Access',
-    image: APP_IMAGES.posterAbyssal,
-    watchRoute: {
-      pathname: '/player',
-      params: { type: 'episode', id: 'ep_cs_1_1', seriesId: 'ser_coastal_signal' },
-    },
-    detailsRoute: { pathname: '/series/ser_coastal_signal' },
-  },
-];
-
 export default function HomeScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const { user, movies, seriesList, liveChannels, unreadNotificationCount, copy } = useApp();
+  const {
+    user,
+    movies,
+    seriesList,
+    liveChannels,
+    appBranding,
+    catalogLoading,
+    refreshCatalog,
+    unreadNotificationCount,
+    copy,
+  } = useApp();
   const { colors } = useAppTheme();
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshCatalog();
+    }, [refreshCatalog])
+  );
+
+  const heroSlides = useMemo<HeroSlide[]>(() => {
+    const firstChannel = liveChannels[0];
+    const newestMovie = movies[0];
+    const firstSeries = seriesList[0];
+
+    const slides: HeroSlide[] = [
+      {
+        id: 'hero_superstars_live',
+        badgeType: 'LIVE',
+        badgeText: 'LIVE M3U TV',
+        title: appBranding?.heroTitle || 'World Football Superstars Live',
+        subtitle:
+          appBranding?.heroSubtitle ||
+          'Ronaldo, Messi, Mbappe & Yamal • Watch Verified Live M3U Channels',
+        image: appBranding?.homeBackgroundUrl
+          ? { uri: appBranding.homeBackgroundUrl }
+          : APP_IMAGES.heroChampions,
+        watchRoute: firstChannel
+          ? {
+              pathname: '/player',
+              params: {
+                type: 'channel',
+                id: firstChannel.id,
+                title: firstChannel.name,
+                subtitle: firstChannel.currentProgram,
+                streamUrl: firstChannel.streamUrl,
+              },
+            }
+          : { pathname: '/(tabs)/live' },
+        detailsRoute: { pathname: '/(tabs)/live' },
+      },
+    ];
+
+    if (newestMovie) {
+      slides.push({
+        id: `hero_movie_${newestMovie.id}`,
+        badgeType: 'FREE',
+        badgeText: newestMovie.accessTier === 'FREE' ? 'FREE MOVIE' : 'FEATURED',
+        title: newestMovie.title,
+        subtitle: `${newestMovie.genre} • ${newestMovie.durationLabel} • Watch Online or Offline`,
+        image: newestMovie.backdrop,
+        watchRoute: {
+          pathname: '/player',
+          params: {
+            type: 'movie',
+            id: newestMovie.id,
+            title: newestMovie.title,
+            streamUrl: newestMovie.streamUrl,
+          },
+        },
+        detailsRoute: { pathname: `/movie/${newestMovie.id}` },
+      });
+    }
+
+    if (firstSeries) {
+      const firstEp = firstSeries.seasons?.[0]?.episodes?.[0];
+      slides.push({
+        id: `hero_series_${firstSeries.id}`,
+        badgeType: 'SERIES',
+        badgeText: 'NEW SEASON',
+        title: firstSeries.title,
+        subtitle: `${firstSeries.seasonsCount} Season(s) • ${firstSeries.genre}`,
+        image: firstSeries.poster,
+        watchRoute: firstEp
+          ? {
+              pathname: '/player',
+              params: { type: 'episode', id: firstEp.id, seriesId: firstSeries.id },
+            }
+          : { pathname: `/series/${firstSeries.id}` },
+        detailsRoute: { pathname: `/series/${firstSeries.id}` },
+      });
+    }
+
+    return slides;
+  }, [appBranding, liveChannels, movies, seriesList]);
 
   const [heroIndex, setHeroIndex] = useState(0);
   const heroCardWidth = Math.min(width - 32, 620);
@@ -89,7 +146,7 @@ export default function HomeScreen() {
   const handleHeroScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const stride = heroCardWidth + 12;
     const nextIdx = Math.round(e.nativeEvent.contentOffset.x / stride);
-    setHeroIndex(Math.max(0, Math.min(HERO_SLIDES.length - 1, nextIdx)));
+    setHeroIndex(Math.max(0, Math.min(heroSlides.length - 1, nextIdx)));
   };
 
   const continueWatchingMovies = movies.filter((m) => (m.continueProgress ?? 0) > 0);
@@ -131,10 +188,19 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollBody}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollBody}
+        refreshControl={
+          <RefreshControl
+            refreshing={catalogLoading}
+            onRefresh={() => void refreshCatalog()}
+            tintColor={colors.primaryLight}
+          />
+        }>
         {/* Featured Hero Carousel */}
         <FlatList
-          data={HERO_SLIDES}
+          data={heroSlides}
           keyExtractor={(item) => item.id}
           horizontal
           pagingEnabled
@@ -203,7 +269,7 @@ export default function HomeScreen() {
 
         {/* Hero Dots */}
         <View style={styles.heroDots}>
-          {HERO_SLIDES.map((s, idx) => (
+          {heroSlides.map((s, idx) => (
             <View
               key={s.id}
               style={[
@@ -355,11 +421,20 @@ export default function HomeScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.horizontalRow}>
-          {liveChannels.slice(0, 6).map((ch) => (
+          {liveChannels.slice(0, 8).map((ch) => (
             <Pressable
               key={ch.id}
               onPress={() =>
-                router.push({ pathname: '/player', params: { type: 'channel', id: ch.id } })
+                router.push({
+                  pathname: '/player',
+                  params: {
+                    type: 'channel',
+                    id: ch.id,
+                    title: ch.name,
+                    subtitle: ch.currentProgram,
+                    streamUrl: ch.streamUrl,
+                  },
+                })
               }
               style={[
                 styles.channelTile,

@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -47,8 +48,14 @@ interface CatalogEntry {
 export default function MoviesAndSeriesScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const { movies, seriesList } = useApp();
+  const { movies, seriesList, catalogLoading, refreshCatalog } = useApp();
   const { colors } = useAppTheme();
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshCatalog();
+    }, [refreshCatalog])
+  );
 
   const [selectedFilter, setSelectedFilter] = useState<string>('All');
 
@@ -172,6 +179,13 @@ export default function MoviesAndSeriesScreen() {
         contentContainerStyle={styles.gridContent}
         columnWrapperStyle={{ gap }}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={catalogLoading}
+            onRefresh={() => void refreshCatalog()}
+            tintColor={colors.primaryLight}
+          />
+        }
         ListEmptyComponent={
           <EmptyState
             iconName="film-outline"

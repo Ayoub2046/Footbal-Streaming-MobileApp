@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '@/src/components/EmptyState';
 import { GradientButton } from '@/src/components/GradientButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
@@ -17,6 +17,8 @@ export default function FreeMoviesScreen() {
   const {
     user,
     movies,
+    catalogLoading,
+    refreshCatalog,
     downloads,
     usedStorageMb,
     availableStorageMb,
@@ -30,6 +32,12 @@ export default function FreeMoviesScreen() {
   const [notice, setNotice] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<'All Free' | 'Offline Ready' | 'Drama' | 'Action' | 'Documentary'>('All Free');
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshCatalog();
+    }, [refreshCatalog])
+  );
 
   const freeMovies = useMemo(() => {
     const base = movies.filter((m) => m.accessTier === 'FREE');
@@ -61,7 +69,16 @@ export default function FreeMoviesScreen() {
         </Pressable>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scroll}
+        refreshControl={
+          <RefreshControl
+            refreshing={catalogLoading}
+            onRefresh={() => void refreshCatalog()}
+            tintColor={colors.primaryLight}
+          />
+        }>
         {/* Hero Banner */}
         <LinearGradient
           colors={GRADIENTS.freeBanner}

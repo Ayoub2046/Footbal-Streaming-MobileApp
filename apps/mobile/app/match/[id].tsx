@@ -9,7 +9,7 @@ import { EmptyState } from '@/src/components/EmptyState';
 import { GradientButton } from '@/src/components/GradientButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { TeamCrest } from '@/src/components/TeamCrest';
-import { MOCK_CHANNELS, MOCK_MATCHES } from '@/src/data/mockData';
+import { MOCK_MATCHES } from '@/src/data/mockData';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
@@ -17,7 +17,7 @@ import { RADII } from '@/src/theme/tokens';
 export default function MatchDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { reminderMatchIds, toggleMatchReminder, isFavorite, toggleFavorite } = useApp();
+  const { liveChannels, reminderMatchIds, toggleMatchReminder, isFavorite, toggleFavorite } = useApp();
   const { colors } = useAppTheme();
 
   const match = MOCK_MATCHES.find((m) => m.id === id);
@@ -39,7 +39,8 @@ export default function MatchDetailScreen() {
   const hasReminder = reminderMatchIds.includes(match.id);
   const homeFav = isFavorite('team', match.homeTeam.id);
   const awayFav = isFavorite('team', match.awayTeam.id);
-  const licensedChannel = MOCK_CHANNELS.find((c) => c.id === match.licensedChannelId);
+  const licensedChannel =
+    liveChannels.find((c) => c.category === 'Sports') ?? liveChannels[0];
 
   return (
     <ScreenWrapper edges={['bottom']} withAmbientGlow={false}>

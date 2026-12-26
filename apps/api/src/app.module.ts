@@ -13,6 +13,7 @@ import { EntitlementsService } from './entitlements/entitlements.service';
 import { HealthController } from './health.controller';
 import { IptvController } from './iptv/iptv.controller';
 import { IptvParserService } from './iptv/iptv-parser.service';
+import { MediaController } from './media/media.controller';
 import { DevMockSmsProvider } from './modules/sms/dev-mock-sms.provider';
 import { HormuudSmsProvider } from './modules/sms/hormuud-sms.provider';
 import { SmsController } from './modules/sms/sms.controller';
@@ -29,6 +30,7 @@ import { UsersController } from './users/users.controller';
   controllers: [
     HealthController,
     AuthController,
+    MediaController,
     ChannelsController,
     IptvController,
     MoviesController,

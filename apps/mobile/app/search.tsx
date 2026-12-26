@@ -9,10 +9,7 @@ import { PosterCard } from '@/src/components/PosterCard';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { TeamCrest } from '@/src/components/TeamCrest';
 import {
-  MOCK_CHANNELS,
   MOCK_MATCHES,
-  MOCK_MOVIES,
-  MOCK_SERIES,
   MOCK_TEAMS,
   POPULAR_SEARCH_TAGS,
 } from '@/src/data/mockData';
@@ -25,6 +22,9 @@ const SEARCH_FILTERS = ['All', 'Movies', 'Series', 'Channels', 'Sports', 'Teams'
 export default function SearchScreen() {
   const router = useRouter();
   const {
+    movies: allMovies,
+    seriesList,
+    liveChannels,
     recentSearches,
     addRecentSearch,
     removeRecentSearch,
@@ -48,7 +48,7 @@ export default function SearchScreen() {
     return {
       movies:
         filter === 'All' || filter === 'Movies'
-          ? MOCK_MOVIES.filter(
+          ? allMovies.filter(
               (m) =>
                 m.title.toLowerCase().includes(q) ||
                 m.genre.toLowerCase().includes(q) ||
@@ -57,13 +57,13 @@ export default function SearchScreen() {
           : [],
       series:
         filter === 'All' || filter === 'Series'
-          ? MOCK_SERIES.filter(
+          ? seriesList.filter(
               (s) => s.title.toLowerCase().includes(q) || s.genre.toLowerCase().includes(q)
             )
           : [],
       channels:
         filter === 'All' || filter === 'Channels'
-          ? MOCK_CHANNELS.filter(
+          ? liveChannels.filter(
               (c) =>
                 c.name.toLowerCase().includes(q) ||
                 c.category.toLowerCase().includes(q) ||
@@ -90,7 +90,7 @@ export default function SearchScreen() {
             )
           : [],
     };
-  }, [filter, q]);
+  }, [allMovies, filter, liveChannels, q, seriesList]);
 
   const totalHits =
     results.movies.length +
@@ -101,14 +101,14 @@ export default function SearchScreen() {
 
   const suggestions = useMemo(() => {
     const pool = [
-      ...MOCK_MOVIES.map((m) => m.title),
-      ...MOCK_SERIES.map((s) => s.title),
-      ...MOCK_CHANNELS.map((c) => c.name),
+      ...allMovies.map((m) => m.title),
+      ...seriesList.map((s) => s.title),
+      ...liveChannels.map((c) => c.name),
       ...MOCK_TEAMS.map((t) => t.name),
     ];
     if (!q) return pool.slice(0, 5);
     return pool.filter((item) => item.toLowerCase().includes(q)).slice(0, 4);
-  }, [q]);
+  }, [allMovies, liveChannels, q, seriesList]);
 
   const runSearch = (term: string) => {
     setQuery(term);

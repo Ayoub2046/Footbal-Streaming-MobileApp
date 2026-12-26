@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,56 +15,15 @@ import {
 import { ChannelCard } from '@/src/components/ChannelCard';
 import { EmptyState } from '@/src/components/EmptyState';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
-import { SAFE_SAMPLE_STREAMS } from '@/src/data/assets';
-import { MOCK_CHANNELS } from '@/src/data/mockData';
-import { apiClient } from '@/src/services/api/client';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
-import { Channel, ChannelCategory } from '@/src/types/domain';
 
 const CATEGORIES = ['All', 'Favorites', 'Sports', 'News', 'Entertainment', 'Kids', 'Documentary'] as const;
-const COUNTRIES = ['All Countries', 'Somalia', 'UK', 'UAE', 'USA', 'Kenya', 'International'] as const;
-const LANGUAGES = ['All Languages', 'Somali', 'English', 'Arabic', 'International'] as const;
-
-const VALID_CATEGORIES = new Set<ChannelCategory>([
-  'Sports',
-  'News',
-  'Entertainment',
-  'Kids',
-  'Documentary',
-]);
-
-function mapApiChannel(raw: Record<string, any>): Channel {
-  const cat = VALID_CATEGORIES.has(raw.category)
-    ? (raw.category as ChannelCategory)
-    : 'Entertainment';
-
-  return {
-    id: String(raw.id),
-    name: String(raw.name || 'Live Channel'),
-    shortCode: String(raw.shortCode || raw.name?.slice(0, 3)?.toUpperCase() || 'TV'),
-    brandColor: String(raw.brandColor || '#7C3AED'),
-    secondaryColor: String(raw.secondaryColor || '#2563EB'),
-    category: cat,
-    country: String(raw.country || 'International'),
-    language: String(raw.language || 'English'),
-    isLive: raw.isLive !== false,
-    viewerCountLabel: String(raw.viewerCountLabel || 'LIVE'),
-    providerId: String(raw.providerId || 'backend'),
-    streamUrl: String(raw.streamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny),
-    currentProgram: String(raw.currentProgram || raw.groupTitle || 'Live Broadcast'),
-    epg: Array.isArray(raw.epg) ? raw.epg : [],
-    accessTier: raw.accessTier === 'PREMIUM' ? 'PREMIUM' : 'FREE',
-    sourceType:
-      raw.sourceType === 'IPTV_ORG_DEV' ? 'IPTV_ORG_DEV' : 'LICENSED_PROVIDER',
-    isMockData: false,
-  };
-}
 
 export default function LiveTvScreen() {
   const router = useRouter();
-  const { isFavorite, toggleFavorite } = useApp();
+  const { liveChannels, catalogLoading, refreshCatalog, isFavorite, toggleFavorite } = useApp();
   const { colors } = useAppTheme();
 
   const [query, setQuery] = useState('');
@@ -71,39 +31,29 @@ export default function LiveTvScreen() {
   const [selectedCountry, setSelectedCountry] = useState<string>('All Countries');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('All Languages');
 
-  const [backendChannels, setBackendChannels] = useState<Channel[] | null>(null);
-  const [loadingChannels, setLoadingChannels] = useState(true);
+  useFocusEffect(
+    useCallback(() => {
+      void refreshCatalog();
+    }, [refreshCatalog])
+  );
 
-  useEffect(() => {
-    let active = true;
-    apiClient
-      .fetchLiveChannels()
-      .then((res) => {
-        if (!active) return;
-        if (Array.isArray(res.items) && res.items.length > 0) {
-          setBackendChannels(res.items.map(mapApiChannel));
-        } else {
-          setBackendChannels([]);
-        }
-      })
-      .catch(() => {
-        if (active) setBackendChannels(null);
-      })
-      .finally(() => {
-        if (active) setLoadingChannels(false);
-      });
+  // Only show live M3U8 playlist channels from Supabase (zero hardcoded/fake channels)
+  const sourceChannels = useMemo(
+    () => liveChannels.filter((ch) => Boolean(ch.streamUrl && ch.streamUrl.startsWith('http'))),
+    [liveChannels]
+  );
 
-    return () => {
-      active = false;
-    };
-  }, []);
+  const countries = useMemo(() => {
+    const unique = Array.from(new Set(sourceChannels.map((c) => c.country).filter(Boolean))).sort();
+    return ['All Countries', ...unique];
+  }, [sourceChannels]);
 
-  const sourceChannels = useMemo(() => {
-    if (backendChannels && backendChannels.length > 0) return backendChannels;
-    return MOCK_CHANNELS;
-  }, [backendChannels]);
-
-  const usingLiveBackend = Boolean(backendChannels && backendChannels.length > 0);
+  const languages = useMemo(() => {
+    const unique = Array.from(
+      new Set(sourceChannels.map((c) => c.language).filter((v): v is string => Boolean(v)))
+    ).sort();
+    return ['All Languages', ...unique];
+  }, [sourceChannels]);
 
   const filteredChannels = useMemo(() => {
     return sourceChannels.filter((ch) => {
@@ -126,7 +76,7 @@ export default function LiveTvScreen() {
         selectedCountry === 'All Countries' ||
         ch.country.toLowerCase() === selectedCountry.toLowerCase();
 
-      const chLang = ch.language ?? (ch.country === 'Somalia' ? 'Somali' : 'English');
+      const chLang = ch.language ?? 'English';
       const matchesLanguage =
         selectedLanguage === 'All Languages' ||
         chLang.toLowerCase() === selectedLanguage.toLowerCase();
@@ -141,15 +91,13 @@ export default function LiveTvScreen() {
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: colors.text }]}>Live TV</Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            {usingLiveBackend
-              ? 'Backend Approved Live Catalog • Internet required'
-              : 'Preview Channel Catalog • Internet required for streaming'}
+            Verified M3U8 IPTV Playlist • Pull down to refresh
           </Text>
         </View>
         <View style={[styles.liveCountChip, { backgroundColor: 'rgba(239, 68, 68, 0.16)' }]}>
           <View style={[styles.liveDot, { backgroundColor: colors.live }]} />
           <Text style={[styles.liveCountText, { color: colors.live }]}>
-            {sourceChannels.length} LIVE
+            {sourceChannels.length} M3U8
           </Text>
         </View>
       </View>
@@ -162,7 +110,7 @@ export default function LiveTvScreen() {
         ]}>
         <Ionicons name="search-outline" size={18} color={colors.textSecondary} />
         <TextInput
-          placeholder="Search channels by name, sport, country, or language..."
+          placeholder="Search M3U channels by name, sport, country..."
           placeholderTextColor={colors.textMuted}
           value={query}
           onChangeText={setQuery}
@@ -208,74 +156,78 @@ export default function LiveTvScreen() {
       </View>
 
       {/* Country Filter Chips */}
-      <View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[styles.chipsRow, { paddingTop: 0 }]}>
-          {COUNTRIES.map((country) => {
-            const active = selectedCountry === country;
-            return (
-              <Pressable
-                key={country}
-                onPress={() => setSelectedCountry(country)}
-                style={[
-                  styles.countryChip,
-                  {
-                    backgroundColor: active ? 'rgba(37, 99, 235, 0.22)' : 'transparent',
-                    borderColor: active ? colors.accentBlue : colors.border,
-                  },
-                ]}>
-                <Text
+      {countries.length > 1 ? (
+        <View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={[styles.chipsRow, { paddingTop: 0 }]}>
+            {countries.map((country) => {
+              const active = selectedCountry === country;
+              return (
+                <Pressable
+                  key={country}
+                  onPress={() => setSelectedCountry(country)}
                   style={[
-                    styles.countryChipText,
-                    { color: active ? '#93C5FD' : colors.textMuted },
+                    styles.countryChip,
+                    {
+                      backgroundColor: active ? 'rgba(37, 99, 235, 0.22)' : 'transparent',
+                      borderColor: active ? colors.accentBlue : colors.border,
+                    },
                   ]}>
-                  {country}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+                  <Text
+                    style={[
+                      styles.countryChipText,
+                      { color: active ? '#93C5FD' : colors.textMuted },
+                    ]}>
+                    {country}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
 
       {/* Language Filter Chips */}
-      <View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[styles.chipsRow, { paddingTop: 0 }]}>
-          {LANGUAGES.map((lang) => {
-            const active = selectedLanguage === lang;
-            return (
-              <Pressable
-                key={lang}
-                onPress={() => setSelectedLanguage(lang)}
-                style={[
-                  styles.countryChip,
-                  {
-                    backgroundColor: active ? 'rgba(124, 58, 237, 0.22)' : 'transparent',
-                    borderColor: active ? colors.primaryLight : colors.border,
-                  },
-                ]}>
-                <Text
+      {languages.length > 1 ? (
+        <View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={[styles.chipsRow, { paddingTop: 0 }]}>
+            {languages.map((lang) => {
+              const active = selectedLanguage === lang;
+              return (
+                <Pressable
+                  key={lang}
+                  onPress={() => setSelectedLanguage(lang)}
                   style={[
-                    styles.countryChipText,
-                    { color: active ? '#DDD6FE' : colors.textMuted },
+                    styles.countryChip,
+                    {
+                      backgroundColor: active ? 'rgba(124, 58, 237, 0.22)' : 'transparent',
+                      borderColor: active ? colors.primaryLight : colors.border,
+                    },
                   ]}>
-                  {lang}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+                  <Text
+                    style={[
+                      styles.countryChipText,
+                      { color: active ? '#DDD6FE' : colors.textMuted },
+                    ]}>
+                    {lang}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
 
-      {loadingChannels ? (
+      {catalogLoading && sourceChannels.length === 0 ? (
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="small" color={colors.primaryLight} />
           <Text style={[styles.loadingText, { color: colors.textSecondary }]}>
-            Loading approved channels...
+            Loading verified M3U8 channels from Supabase...
           </Text>
         </View>
       ) : null}
@@ -286,17 +238,32 @@ export default function LiveTvScreen() {
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={catalogLoading}
+            onRefresh={() => void refreshCatalog()}
+            tintColor={colors.primaryLight}
+          />
+        }
         ListEmptyComponent={
           <EmptyState
             iconName="tv-outline"
-            title="No Channels Match"
-            description="Try clearing your search or choosing a different category, country, or language."
-            actionLabel="Reset Filters"
+            title={sourceChannels.length === 0 ? 'Loading M3U Channels' : 'No Channels Match'}
+            description={
+              sourceChannels.length === 0
+                ? 'Pull down to reload verified M3U8 channels from Supabase.'
+                : 'Try clearing your search or choosing a different category, country, or language.'
+            }
+            actionLabel={sourceChannels.length === 0 ? 'Reload Channels' : 'Reset Filters'}
             onActionPress={() => {
-              setQuery('');
-              setSelectedCategory('All');
-              setSelectedCountry('All Countries');
-              setSelectedLanguage('All Languages');
+              if (sourceChannels.length === 0) {
+                void refreshCatalog();
+              } else {
+                setQuery('');
+                setSelectedCategory('All');
+                setSelectedCountry('All Countries');
+                setSelectedLanguage('All Languages');
+              }
             }}
           />
         }

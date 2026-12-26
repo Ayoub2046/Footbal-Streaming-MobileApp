@@ -20,7 +20,6 @@ import { GradientButton } from '@/src/components/GradientButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { APP_IMAGES, SAFE_SAMPLE_STREAMS } from '@/src/data/assets';
 import {
-  MOCK_CHANNELS,
   MOCK_HIGHLIGHTS,
   MOCK_MOVIES,
   MOCK_SERIES,
@@ -114,7 +113,7 @@ export default function VideoPlayerScreen() {
 
   const resolvedContent = useMemo(() => {
     if (type === 'channel') {
-      const ch = liveChannels.find((c) => c.id === id) ?? MOCK_CHANNELS.find((c) => c.id === id);
+      const ch = liveChannels.find((c) => c.id === id) ?? liveChannels[0] ?? null;
       if (ch) {
         return {
           title: paramTitle || ch.name,
@@ -130,16 +129,27 @@ export default function VideoPlayerScreen() {
         };
       }
       return {
-        title: paramTitle || 'Live Channel',
-        subtitle: paramSubtitle || 'Live Broadcast',
-        streamUrl: paramStreamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny,
+        title: paramTitle || 'Live M3U Channel',
+        subtitle: paramSubtitle || 'Live HLS Broadcast',
+        streamUrl: paramStreamUrl || '',
         channel: {
-          ...MOCK_CHANNELS[0],
           id,
-          name: paramTitle || 'Live Channel',
+          name: paramTitle || 'Live M3U Channel',
           shortCode: (paramTitle || 'TV').slice(0, 3).toUpperCase(),
+          brandColor: '#7C3AED',
+          secondaryColor: '#2563EB',
+          category: 'Sports' as const,
+          country: 'International',
+          language: 'English',
+          isLive: true,
+          viewerCountLabel: 'LIVE',
+          providerId: 'iptv_org',
+          streamUrl: paramStreamUrl || '',
           currentProgram: paramSubtitle || 'Live Broadcast',
-          streamUrl: paramStreamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny,
+          epg: [],
+          accessTier: 'FREE' as const,
+          sourceType: 'IPTV_ORG_DEV' as const,
+          isMockData: false,
         },
         movie: null,
         series: null,
@@ -215,11 +225,14 @@ export default function VideoPlayerScreen() {
   }, [
     id,
     isOfflineMode,
+    liveChannels,
+    movies,
     offlineDownloadRecord,
     paramStreamUrl,
     paramSubtitle,
     paramTitle,
     seriesId,
+    seriesList,
     type,
   ]);
 
@@ -294,18 +307,23 @@ export default function VideoPlayerScreen() {
 
   const effectivePlaybackUri = isOfflineMode
     ? resolvedContent.streamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny
+    : isLiveMode
+    ? paramStreamUrl || resolvedContent.streamUrl || authorizedStreamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny
     : authorizedStreamUrl || resolvedContent.streamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny;
+
+  const isHlsStream = effectivePlaybackUri.toLowerCase().includes('.m3u8');
 
   const source: VideoSource = useMemo(
     () => ({
       uri: effectivePlaybackUri,
+      contentType: isHlsStream ? 'hls' : 'auto',
       metadata: {
         title: resolvedContent.title,
         artist: isOfflineMode ? 'SomStream Offline Sandbox' : 'SomStream Player',
       },
       useCaching: isOfflineMode,
     }),
-    [effectivePlaybackUri, isOfflineMode, resolvedContent.title]
+    [effectivePlaybackUri, isHlsStream, isOfflineMode, resolvedContent.title]
   );
 
   const player = useVideoPlayer(source, (p) => {
@@ -392,8 +410,14 @@ export default function VideoPlayerScreen() {
 
   const currentChannel = resolvedContent.channel;
   const relatedChannels = currentChannel
-    ? MOCK_CHANNELS.filter((c) => c.id !== currentChannel.id)
+    ? liveChannels.filter((c) => c.id !== currentChannel.id)
     : [];
+
+  const nextPlayableChannel = useMemo(() => {
+    if (!currentChannel || liveChannels.length <= 1) return null;
+    const idx = liveChannels.findIndex((c) => c.id === currentChannel.id);
+    return liveChannels[(idx + 1) % liveChannels.length] ?? null;
+  }, [currentChannel, liveChannels]);
 
   return (
     <ScreenWrapper edges={['top', 'bottom']}>
@@ -439,11 +463,32 @@ export default function VideoPlayerScreen() {
         ) : simulatedError || playerError ? (
           <View style={styles.errorOverlay}>
             <Ionicons name="wifi-outline" size={32} color={colors.live} />
-            <Text style={styles.errorTitle}>Stream Connection Lost</Text>
+            <Text style={styles.errorTitle}>Stream Unavailable</Text>
             <Text style={styles.errorSub}>
-              {playerError?.message ?? 'Temporary network disruption detected.'}
+              {playerError?.message ?? 'This M3U stream timed out or is temporarily offline.'}
             </Text>
-            <GradientButton title="Reconnect Stream" compact onPress={handleReconnect} />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <GradientButton title="Reconnect" compact onPress={handleReconnect} />
+              {isLiveMode && nextPlayableChannel ? (
+                <GradientButton
+                  title="Next Channel"
+                  variant="secondary"
+                  compact
+                  onPress={() =>
+                    router.replace({
+                      pathname: '/player',
+                      params: {
+                        type: 'channel',
+                        id: nextPlayableChannel.id,
+                        title: nextPlayableChannel.name,
+                        subtitle: nextPlayableChannel.currentProgram,
+                        streamUrl: nextPlayableChannel.streamUrl,
+                      },
+                    })
+                  }
+                />
+              ) : null}
+            </View>
           </View>
         ) : (
           <>
@@ -691,7 +736,7 @@ export default function VideoPlayerScreen() {
 
           <ScrollView contentContainerStyle={styles.tabContent}>
             {liveTab === 'Channels' &&
-              MOCK_CHANNELS.map((ch) => (
+              liveChannels.map((ch) => (
                 <ChannelCard
                   key={ch.id}
                   channel={ch}
@@ -701,7 +746,13 @@ export default function VideoPlayerScreen() {
                   onPress={() =>
                     router.replace({
                       pathname: '/player',
-                      params: { type: 'channel', id: ch.id },
+                      params: {
+                        type: 'channel',
+                        id: ch.id,
+                        title: ch.name,
+                        subtitle: ch.currentProgram,
+                        streamUrl: ch.streamUrl,
+                      },
                     })
                   }
                 />
@@ -747,7 +798,13 @@ export default function VideoPlayerScreen() {
                     onPress={() =>
                       router.replace({
                         pathname: '/player',
-                        params: { type: 'channel', id: ch.id },
+                        params: {
+                          type: 'channel',
+                          id: ch.id,
+                          title: ch.name,
+                          subtitle: ch.currentProgram,
+                          streamUrl: ch.streamUrl,
+                        },
                       })
                     }
                   />

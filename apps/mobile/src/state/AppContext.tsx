@@ -1,16 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { APP_IMAGES, SAFE_SAMPLE_STREAMS } from '../data/assets';
 import {
-  MOCK_CHANNELS,
   MOCK_INITIAL_DOWNLOADS,
-  MOCK_MOVIES,
   MOCK_NOTIFICATIONS,
   MOCK_SERIES,
   MOCK_USER,
   MOCK_WATCH_HISTORY,
 } from '../data/mockData';
 import { AppLanguage, getCopy } from '../i18n/translations';
-import { API_ENDPOINTS, apiClient, BackendUserProfile } from '../services/api/client';
+import {
+  API_ENDPOINTS,
+  AppBrandingConfig,
+  apiClient,
+  BackendUserProfile,
+} from '../services/api/client';
 import {
   checkOfflineDownloadEntitlement,
   createProtectedDownloadRecord,
@@ -86,6 +89,7 @@ interface AppContextValue {
   movies: Movie[];
   seriesList: Series[];
   liveChannels: Channel[];
+  appBranding: AppBrandingConfig | null;
   catalogLoading: boolean;
   refreshCatalog: () => Promise<void>;
   settings: AppSettings;
@@ -219,7 +223,12 @@ function mapApiMovieToDomain(raw: any): Movie {
     isFreeFeatured: raw.accessTier === 'FREE',
     fileSizeMb: Number(raw.fileSizeMb ?? 320),
     trailerUrl: String(raw.trailerUrl ?? SAFE_SAMPLE_STREAMS.forBiggerBlazes),
-    streamUrl: String(raw.streamUrl ?? SAFE_SAMPLE_STREAMS.bigBuckBunny),
+    streamUrl: String(
+      raw.streamUrl ||
+        (typeof raw.trailerUrl === 'string' && raw.trailerUrl.startsWith('http')
+          ? raw.trailerUrl
+          : SAFE_SAMPLE_STREAMS.bigBuckBunny)
+    ),
     uploadedByAdmin: true,
     accessRules: {
       freeOnline: Boolean(raw.freeOnlineAllowed ?? raw.accessTier === 'FREE'),
@@ -315,9 +324,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [backendConnected, setBackendConnected] = useState(false);
   const [hasSeenOnboarding, setHasSeenOnboarding] = useState(false);
   const [user, setUser] = useState<UserProfile>(MOCK_USER);
-  const [movies, setMovies] = useState<Movie[]>(MOCK_MOVIES);
+  const [movies, setMovies] = useState<Movie[]>([]);
   const [seriesList, setSeriesList] = useState<Series[]>(MOCK_SERIES);
-  const [liveChannels, setLiveChannels] = useState<Channel[]>(MOCK_CHANNELS);
+  const [liveChannels, setLiveChannels] = useState<Channel[]>([]);
+  const [appBranding, setAppBranding] = useState<AppBrandingConfig | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [downloads, setDownloads] = useState<DownloadItem[]>(MOCK_INITIAL_DOWNLOADS);
@@ -346,19 +356,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshCatalog = useCallback(async () => {
     setCatalogLoading(true);
     try {
-      const [movRes, serRes, chRes] = await Promise.all([
+      const [movRes, serRes, chRes, brandingRes] = await Promise.all([
         apiClient.fetchMovies().catch(() => null),
         apiClient.fetchSeries().catch(() => null),
         apiClient.fetchLiveChannels().catch(() => null),
+        apiClient.fetchAppBranding().catch(() => null),
       ]);
-      if (movRes && Array.isArray(movRes.items) && movRes.items.length > 0) {
+      if (movRes && Array.isArray(movRes.items)) {
         setMovies(movRes.items.map(mapApiMovieToDomain));
       }
       if (serRes && Array.isArray(serRes.items) && serRes.items.length > 0) {
         setSeriesList(serRes.items.map(mapApiSeriesToDomain));
       }
-      if (chRes && Array.isArray(chRes.items) && chRes.items.length > 0) {
+      if (chRes && Array.isArray(chRes.items)) {
         setLiveChannels(chRes.items.map(mapApiChannelToDomain));
+      }
+      if (brandingRes) {
+        setAppBranding(brandingRes);
       }
     } finally {
       setCatalogLoading(false);
@@ -820,7 +834,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
           .then((resumed) => {
             if (!resumed && target.isNativeFile) {
-              const movie = MOCK_MOVIES.find((m) => m.id === target.movieId);
+              const movie = movies.find((m) => m.id === target.movieId);
               if (movie) {
                 void launchNativeDownload(target, movie);
               }
@@ -829,7 +843,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .catch(() => {});
       }
     },
-    [downloads, launchNativeDownload]
+    [downloads, launchNativeDownload, movies]
   );
 
   const cancelDownload = useCallback(
@@ -872,7 +886,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const renewDownload = useCallback(
     (movieId: string) => {
-      const movie = MOCK_MOVIES.find((m) => m.id === movieId);
+      const movie = movies.find((m) => m.id === movieId);
       if (!movie) {
         return { started: false, message: 'Title is no longer available in the catalog.' };
       }
@@ -892,7 +906,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       void launchNativeDownload(refreshed, movie);
       return { started: true, message: `Renewed offline license for ${movie.title}.` };
     },
-    [launchNativeDownload, user]
+    [launchNativeDownload, movies, user]
   );
 
   const markNotificationRead = useCallback((id: string) => {
@@ -981,6 +995,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       movies,
       seriesList,
       liveChannels,
+      appBranding,
       catalogLoading,
       refreshCatalog,
       settings,
@@ -1026,6 +1041,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       addRecentSearch,
+      appBranding,
       availableStorageMb,
       backendConnected,
       cancelDownload,
@@ -1092,4 +1108,4 @@ export function useApp(): AppContextValue {
   return ctx;
 }
 
-export { MOCK_CHANNELS, MOCK_MOVIES, MOCK_SERIES };
+export { MOCK_SERIES };

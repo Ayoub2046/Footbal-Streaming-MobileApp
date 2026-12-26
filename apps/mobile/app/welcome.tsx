@@ -13,7 +13,7 @@ import { useAppTheme } from '@/src/theme/ThemeContext';
 
 export default function WelcomeScreen() {
   const router = useRouter();
-  const { copy, signIn } = useApp();
+  const { copy, signIn, appBranding } = useApp();
   const { colors } = useAppTheme();
 
   const handleQuickPreview = async () => {
@@ -22,10 +22,15 @@ export default function WelcomeScreen() {
     router.replace('/(tabs)');
   };
 
+  const welcomeBgSource = appBranding?.welcomeBackgroundUrl
+    ? { uri: appBranding.welcomeBackgroundUrl }
+    : APP_IMAGES.welcomeStadium;
+
   return (
     <View style={styles.root}>
       <Image
-        source={APP_IMAGES.welcomeStadium}
+        source={welcomeBgSource}
+        placeholder={APP_IMAGES.welcomeStadium}
         style={StyleSheet.absoluteFill}
         contentFit="cover"
       />

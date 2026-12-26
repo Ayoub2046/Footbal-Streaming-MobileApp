@@ -1,5 +1,6 @@
 import { Body, Controller, Post, Req } from '@nestjs/common';
 import {
+  ChangePasswordDto,
   ForgotPasswordDto,
   LoginDto,
   RefreshTokenDto,
@@ -61,5 +62,10 @@ export class AuthController {
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto, @Req() req: RequestWithUser) {
     return this.authService.resetPassword(dto, req.ip);
+  }
+
+  @Post('change-password')
+  changePassword(@Body() dto: ChangePasswordDto, @Req() req: RequestWithUser) {
+    return this.authService.changePassword(req.user!, dto, req.ip);
   }
 }
