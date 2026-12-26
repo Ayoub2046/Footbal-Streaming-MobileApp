@@ -484,6 +484,18 @@ export class SomStreamApiClient {
     });
   }
 
+  async resendEmailConfirmation(email: string): Promise<{ sent: boolean; message: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    await this.supabaseFetch<any>('/auth/v1/resend', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'signup', email: cleanEmail }),
+    });
+    return {
+      sent: true,
+      message: `Confirmation email resent to ${cleanEmail}. Check your inbox and spam folder.`,
+    };
+  }
+
   async logout(): Promise<void> {
     try {
       await this.request(API_ENDPOINTS.logout, { method: 'POST', timeoutMs: 3000 });

@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -19,10 +19,13 @@ import { useAppTheme } from '@/src/theme/ThemeContext';
 
 export default function LoginScreen() {
   const router = useRouter();
+  const { email: prefillEmail } = useLocalSearchParams<{ email?: string }>();
   const { signIn } = useApp();
   const { colors } = useAppTheme();
 
-  const [identifier, setIdentifier] = useState(__DEV__ ? 'ayuob@somstream.demo' : '');
+  const [identifier, setIdentifier] = useState(
+    prefillEmail ? String(prefillEmail) : __DEV__ ? 'ayuob@somstream.demo' : ''
+  );
   const [password, setPassword] = useState(__DEV__ ? 'Stream123!' : '');
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -44,6 +47,13 @@ export default function LoginScreen() {
     const result = await signIn(clean, password);
     setLoading(false);
     if (!result.ok) {
+      if ((result.error ?? '').toLowerCase().includes('email not confirmed') && clean.includes('@')) {
+        router.push({
+          pathname: '/(auth)/confirm-email' as any,
+          params: { email: clean, password },
+        });
+        return;
+      }
       setErrorMsg(result.error ?? 'Unable to sign in.');
       return;
     }

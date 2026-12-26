@@ -1,0 +1,39 @@
+name: Publish SomStream Over-The-Air (OTA) Update
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/mobile/app/**'
+      - 'apps/mobile/src/**'
+      - 'apps/mobile/assets/**'
+  workflow_dispatch:
+
+jobs:
+  publish-android-ota:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - name: Install Mobile dependencies
+        working-directory: apps/mobile
+        run: npm ci
+
+      - name: Export & Publish Over-The-Air Android Update to Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          EXPO_PUBLIC_API_URL: https://api.somstream.com
+          EXPO_PUBLIC_SUPABASE_URL: https://lrwtahissaolbizahafj.supabase.co
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_5ZZ5yHLsDfjKFYOuMVeIXA_TzTN57r6
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_5ZZ5yHLsDfjKFYOuMVeIXA_TzTN57r6
+        run: node apps/mobile/scripts/publish-ota-update.mjs

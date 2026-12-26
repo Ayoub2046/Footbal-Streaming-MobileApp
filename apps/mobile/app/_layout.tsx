@@ -4,6 +4,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import 'react-native-reanimated';
+import { checkAndApplyOtaUpdate } from '@/src/services/ota/otaUpdater';
 import { AppProvider, useApp } from '@/src/state/AppContext';
 import { DARK_COLORS, LIGHT_COLORS } from '@/src/theme/tokens';
 
@@ -83,6 +84,8 @@ export default function RootLayout() {
   useEffect(() => {
     if (loaded) {
       SplashScreen.hideAsync().catch(() => {});
+      // Silently check for newly pushed Over-The-Air (OTA) JS updates on launch
+      void checkAndApplyOtaUpdate({ reloadImmediately: true });
     }
   }, [loaded]);
 

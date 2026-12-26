@@ -68,9 +68,14 @@ export default function RegisterScreen() {
       return;
     }
     if (result.requiresEmailConfirmation) {
-      setErrorMsg(
-        'Account created in Supabase! Check your email inbox to confirm, then tap Sign In below.'
-      );
+      router.replace({
+        pathname: '/(auth)/confirm-email' as any,
+        params: {
+          email: cleanEmail,
+          fullName: fullName.trim(),
+          password,
+        },
+      });
       return;
     }
     if (result.requiresPhoneVerification === false) {

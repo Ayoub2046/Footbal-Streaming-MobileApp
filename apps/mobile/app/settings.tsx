@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { AppLanguage } from '@/src/i18n/translations';
+import { checkAndApplyOtaUpdate, getCurrentOtaInfo } from '@/src/services/ota/otaUpdater';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
@@ -27,6 +28,19 @@ export default function SettingsScreen() {
   const { colors } = useAppTheme();
 
   const [modalKind, setModalKind] = useState<'language' | 'quality' | 'data' | null>(null);
+  const [otaNotice, setOtaNotice] = useState('');
+  const [checkingOta, setCheckingOta] = useState(false);
+
+  const handleCheckOta = async () => {
+    if (checkingOta) return;
+    setCheckingOta(true);
+    setOtaNotice('Checking for over-the-air updates...');
+    const res = await checkAndApplyOtaUpdate({ reloadImmediately: true });
+    setOtaNotice(res.message);
+    setCheckingOta(false);
+  };
+
+  const otaInfo = getCurrentOtaInfo();
 
   const handleClearHistory = () => {
     Alert.alert(
@@ -251,6 +265,25 @@ export default function SettingsScreen() {
             styles.groupBox,
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}>
+          <SettingNavRow
+            icon="cloud-download-outline"
+            label={checkingOta ? 'Checking for Updates...' : 'Check for App Updates (OTA)'}
+            value={otaInfo.updateId ? `OTA ${otaInfo.updateId.slice(0, 6)}` : `v${otaInfo.runtimeVersion}`}
+            onPress={handleCheckOta}
+          />
+          {otaNotice ? (
+            <Text
+              style={{
+                paddingHorizontal: 14,
+                paddingBottom: 10,
+                fontSize: 12,
+                color: colors.primaryLight,
+                fontWeight: '600',
+              }}>
+              {otaNotice}
+            </Text>
+          ) : null}
+          <Divider />
           <SettingNavRow
             icon="information-circle-outline"
             label="About SomStream"
