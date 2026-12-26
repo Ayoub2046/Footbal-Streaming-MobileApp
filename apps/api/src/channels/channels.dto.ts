@@ -52,6 +52,10 @@ export class CreateChannelDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  brandColor?: string;
 }
 
 export class ImportChannelItemDto {

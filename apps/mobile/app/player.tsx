@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   GestureResponderEvent,
   LayoutChangeEvent,
+  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -14,6 +15,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { WebView } from 'react-native-webview';
 import { ChannelBadge } from '@/src/components/ChannelBadge';
 import { ChannelCard } from '@/src/components/ChannelCard';
 import { GradientButton } from '@/src/components/GradientButton';
@@ -29,6 +31,7 @@ import { canPlayOfflineDownload } from '@/src/services/downloads/downloadManager
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
+import { parseExternalLiveUrl } from '@/src/utils/streamEmbed';
 
 const QUALITIES = ['Auto (ABR)', '1080p HD', '720p', '480p', '360p'] as const;
 const SUBTITLES = ['Off', 'English', 'Somali', 'Arabic'] as const;
@@ -174,9 +177,9 @@ export default function VideoPlayerScreen() {
       const ep = allEps[epIdx] ?? allEps[0];
       const nextEp = allEps[epIdx + 1] ?? null;
       return {
-        title: `${ser.title} • S${ep.seasonNumber} E${ep.episodeNumber}`,
-        subtitle: ep.title,
-        streamUrl: ep.streamUrl,
+        title: paramTitle || `${ser.title} • S${ep.seasonNumber} E${ep.episodeNumber}`,
+        subtitle: paramSubtitle || ep.title,
+        streamUrl: paramStreamUrl || ep.streamUrl,
         channel: null,
         movie: null,
         series: ser,
@@ -309,27 +312,37 @@ export default function VideoPlayerScreen() {
     ? resolvedContent.streamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny
     : isLiveMode
     ? paramStreamUrl || resolvedContent.streamUrl || authorizedStreamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny
-    : authorizedStreamUrl || resolvedContent.streamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny;
+    : paramStreamUrl || authorizedStreamUrl || resolvedContent.streamUrl || SAFE_SAMPLE_STREAMS.bigBuckBunny;
 
-  const isHlsStream = effectivePlaybackUri.toLowerCase().includes('.m3u8');
+  const externalStream = useMemo(
+    () => (isOfflineMode ? parseExternalLiveUrl('') : parseExternalLiveUrl(effectivePlaybackUri)),
+    [effectivePlaybackUri, isOfflineMode]
+  );
+  const isExternalEmbed =
+    externalStream.kind === 'youtube' || externalStream.kind === 'facebook';
+
+  const isHlsStream = !isExternalEmbed && effectivePlaybackUri.toLowerCase().includes('.m3u8');
 
   const source: VideoSource = useMemo(
-    () => ({
-      uri: effectivePlaybackUri,
-      contentType: isHlsStream ? 'hls' : 'auto',
-      metadata: {
-        title: resolvedContent.title,
-        artist: isOfflineMode ? 'SomStream Offline Sandbox' : 'SomStream Player',
-      },
-      useCaching: isOfflineMode,
-    }),
-    [effectivePlaybackUri, isHlsStream, isOfflineMode, resolvedContent.title]
+    () =>
+      isExternalEmbed
+        ? null
+        : {
+            uri: effectivePlaybackUri,
+            contentType: isHlsStream ? 'hls' : 'auto',
+            metadata: {
+              title: resolvedContent.title,
+              artist: isOfflineMode ? 'SomStream Offline Sandbox' : 'SomStream Player',
+            },
+            useCaching: isOfflineMode,
+          },
+    [effectivePlaybackUri, isExternalEmbed, isHlsStream, isOfflineMode, resolvedContent.title]
   );
 
   const player = useVideoPlayer(source, (p) => {
     p.loop = isLiveMode;
     p.timeUpdateEventInterval = 0.5;
-    if (offlineCheck.playable && !entitlementError) {
+    if (!isExternalEmbed && offlineCheck.playable && !entitlementError) {
       p.play();
     }
   });
@@ -460,6 +473,48 @@ export default function VideoPlayerScreen() {
               }
             />
           </View>
+        ) : isExternalEmbed ? (
+          <>
+            <WebView
+              source={{ uri: externalStream.embedUrl }}
+              style={StyleSheet.absoluteFill}
+              javaScriptEnabled
+              domStorageEnabled
+              allowsInlineMediaPlayback
+              mediaPlaybackRequiresUserAction={false}
+              allowsFullscreenVideo
+              startInLoadingState
+              renderLoading={() => (
+                <View style={styles.bufferingCenter}>
+                  <ActivityIndicator size="large" color={colors.primaryLight} />
+                  <Text style={styles.bufferingText}>
+                    Loading {externalStream.label}...
+                  </Text>
+                </View>
+              )}
+            />
+            <View style={styles.overlayTop} pointerEvents="box-none">
+              <View
+                style={[
+                  styles.liveBadge,
+                  {
+                    backgroundColor:
+                      externalStream.kind === 'youtube' ? '#DC2626' : '#1877F2',
+                  },
+                ]}>
+                <View style={styles.whiteDot} />
+                <Text style={styles.liveBadgeText}>
+                  {externalStream.kind === 'youtube' ? 'YOUTUBE LIVE' : 'FACEBOOK LIVE'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => void Linking.openURL(externalStream.originalUrl)}
+                style={styles.qualityPill}>
+                <Ionicons name="open-outline" size={12} color="#FFFFFF" />
+                <Text style={styles.qualityPillText}>Open App</Text>
+              </Pressable>
+            </View>
+          </>
         ) : simulatedError || playerError ? (
           <View style={styles.errorOverlay}>
             <Ionicons name="wifi-outline" size={32} color={colors.live} />

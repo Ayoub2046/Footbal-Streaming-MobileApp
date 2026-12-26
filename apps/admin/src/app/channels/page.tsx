@@ -52,14 +52,17 @@ export default function ChannelsAdminPage() {
   const [epgDesc, setEpgDesc] = useState('');
   const [epgNow, setEpgNow] = useState(false);
 
-  // Add channel form state
+  // Add channel form state (supports M3U8, YouTube Live, and Facebook Live!)
   const [newName, setNewName] = useState('');
   const [newCode, setNewCode] = useState('');
   const [newCat, setNewCat] = useState<ChannelCategory>('Sports');
   const [newCountry, setNewCountry] = useState('Somalia');
-  const [newColor, setNewColor] = useState('#7C3AED');
+  const [newLanguage, setNewLanguage] = useState('Somali');
+  const [newStreamUrl, setNewStreamUrl] = useState('');
+  const [newColor, setNewColor] = useState('#DC2626');
   const [newTier, setNewTier] = useState<AccessTier>('FREE');
   const [newProviderId, setNewProviderId] = useState(providers[0]?.id ?? '');
+  const [savingChannel, setSavingChannel] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -96,11 +99,18 @@ export default function ChannelsAdminPage() {
     setEpgChannel(null);
   };
 
-  const handleAddChannel = (e: React.FormEvent) => {
+  const handleAddChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
+    setSavingChannel(true);
     const prov = providers.find((p) => p.id === newProviderId) ?? providers[0];
-    addChannel({
+    const cleanUrl = newStreamUrl.trim();
+    const autoColor = cleanUrl.includes('youtube') || cleanUrl.includes('youtu.be')
+      ? '#DC2626'
+      : cleanUrl.includes('facebook') || cleanUrl.includes('fb.watch')
+      ? '#1877F2'
+      : newColor;
+    const res = await addChannel({
       name: newName.trim(),
       shortCode:
         newCode.trim().toUpperCase() ||
@@ -110,10 +120,12 @@ export default function ChannelsAdminPage() {
           .join('')
           .slice(0, 4)
           .toUpperCase(),
-      brandColor: newColor,
+      brandColor: autoColor,
       secondaryColor: '#1E293B',
       category: newCat,
       country: newCountry,
+      language: newLanguage,
+      streamUrl: cleanUrl || undefined,
       providerId: prov?.id ?? 'prov_licensed_sports',
       providerName: prov?.name ?? 'Authorized Provider',
       accessTier: newTier,
@@ -129,14 +141,23 @@ export default function ChannelsAdminPage() {
           title: `${newName.trim()} Live Feed`,
           startTime: '19:00',
           endTime: '22:00',
-          description: 'Authorized live television broadcast.',
+          description: 'Live broadcast.',
           isLiveNow: true,
         },
       ],
     });
-    setNewName('');
-    setNewCode('');
-    setShowAdd(false);
+    setSavingChannel(false);
+    if (res.ok) {
+      setProbeBanner(
+        `Published "${newName.trim()}" live to Supabase! Pull down to refresh in SomStream Mobile Live TV.`
+      );
+      setNewName('');
+      setNewCode('');
+      setNewStreamUrl('');
+      setShowAdd(false);
+    } else {
+      setProbeBanner(`Error: ${res.error ?? 'Failed saving channel.'}`);
+    }
   };
 
   return (
@@ -452,7 +473,7 @@ export default function ChannelsAdminPage() {
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-white flex items-center gap-2">
                 <Tv className="w-5 h-5 text-violet-400" />
-                Add Authorized Channel
+                Add Live Channel (YouTube / Facebook / M3U8)
               </h2>
               <button
                 type="button"
@@ -463,20 +484,36 @@ export default function ChannelsAdminPage() {
               </button>
             </div>
 
+            <p className="text-xs text-slate-400">
+              Paste a <strong className="text-red-400">YouTube Live</strong> link,{' '}
+              <strong className="text-blue-400">Facebook Live</strong> video link (e.g. Somalia 18
+              Regions Football with Somali commentary), or an <strong className="text-emerald-400">.m3u8</strong> HLS stream URL.
+            </p>
+
             <input
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="Channel Name (e.g. SomSport HD 3)"
+              placeholder="Title (e.g. Tartanka 18-ka Gobol — Banaadir vs Puntland)"
               className="w-full rounded-xl bg-[#171D35] border border-white/10 px-3.5 py-2.5 text-sm text-white"
               required
             />
-            <div className="grid grid-cols-2 gap-2.5">
+
+            <input
+              type="url"
+              value={newStreamUrl}
+              onChange={(e) => setNewStreamUrl(e.target.value)}
+              placeholder="https://youtube.com/live/... or https://facebook.com/.../videos/... or .m3u8"
+              className="w-full rounded-xl bg-[#171D35] border border-violet-500/40 px-3.5 py-2.5 text-xs font-mono text-white"
+              required
+            />
+
+            <div className="grid grid-cols-3 gap-2.5">
               <input
                 type="text"
                 value={newCode}
                 onChange={(e) => setNewCode(e.target.value)}
-                placeholder="Logo Code (e.g. SS3)"
+                placeholder="Code (e.g. SOM)"
                 className="rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs text-white"
               />
               <input
@@ -484,6 +521,13 @@ export default function ChannelsAdminPage() {
                 value={newCountry}
                 onChange={(e) => setNewCountry(e.target.value)}
                 placeholder="Country"
+                className="rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs text-white"
+              />
+              <input
+                type="text"
+                value={newLanguage}
+                onChange={(e) => setNewLanguage(e.target.value)}
+                placeholder="Language"
                 className="rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs text-white"
               />
             </div>
@@ -535,9 +579,10 @@ export default function ChannelsAdminPage() {
 
             <button
               type="submit"
-              className="w-full som-gradient-btn rounded-xl py-2.5 text-sm font-bold text-white cursor-pointer"
+              disabled={savingChannel}
+              className="w-full som-gradient-btn rounded-xl py-2.5 text-sm font-bold text-white cursor-pointer disabled:opacity-60"
             >
-              Add Channel
+              {savingChannel ? 'Publishing Live...' : 'Publish Live Channel to Mobile App'}
             </button>
           </form>
         </div>
@@ -560,6 +605,8 @@ function ChannelConfigModal({
   const [brandColor, setBrandColor] = useState(channel.brandColor);
   const [category, setCategory] = useState<ChannelCategory>(channel.category);
   const [country, setCountry] = useState(channel.country);
+  const [language, setLanguage] = useState(channel.language ?? 'Somali');
+  const [streamUrl, setStreamUrl] = useState(channel.streamUrl ?? '');
   const [accessTier, setAccessTier] = useState<AccessTier>(channel.accessTier);
   const [territories, setTerritories] = useState(channel.availableTerritories.join(', '));
 
@@ -632,14 +679,38 @@ function ChannelConfigModal({
 
         <div>
           <label className="block text-xs text-slate-400 mb-1">
-            Available Territories
+            Stream URL (YouTube Live, Facebook Live, or HLS .m3u8)
           </label>
           <input
-            type="text"
-            value={territories}
-            onChange={(e) => setTerritories(e.target.value)}
-            className="w-full rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs text-white"
+            type="url"
+            value={streamUrl}
+            onChange={(e) => setStreamUrl(e.target.value)}
+            placeholder="https://youtube.com/live/... or https://facebook.com/.../videos/..."
+            className="w-full rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs font-mono text-white"
           />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Language</label>
+            <input
+              type="text"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="w-full rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Available Territories
+            </label>
+            <input
+              type="text"
+              value={territories}
+              onChange={(e) => setTerritories(e.target.value)}
+              className="w-full rounded-xl bg-[#171D35] border border-white/10 px-3 py-2 text-xs text-white"
+            />
+          </div>
         </div>
 
         <div className="flex justify-end gap-2">
@@ -659,6 +730,8 @@ function ChannelConfigModal({
                 brandColor,
                 category,
                 country,
+                language,
+                streamUrl: streamUrl.trim() || undefined,
                 accessTier,
                 availableTerritories: territories
                   .split(',')

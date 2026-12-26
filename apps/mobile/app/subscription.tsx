@@ -3,6 +3,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import {
+  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -30,7 +31,10 @@ export default function SubscriptionScreen() {
 
   const [checkoutConfig, setCheckoutConfig] = useState<EvcCheckoutConfig | null>(null);
   const [selectedPlan, setSelectedPlan] = useState<'weekly' | 'monthly' | 'yearly' | null>(null);
-  const [evcPhone, setEvcPhone] = useState('25261');
+  const [evcPhone, setEvcPhone] = useState(() => {
+    const digits = (user.phoneNumber ?? '').replace(/[^0-9]/g, '');
+    return digits.length >= 9 ? digits : '25261';
+  });
   const [submitting, setSubmitting] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [activePayment, setActivePayment] = useState<EvcPaymentRecordDto | null>(null);
@@ -382,8 +386,22 @@ export default function SubscriptionScreen() {
                 </Text>
                 <Text style={[styles.txHelp, { color: colors.textSecondary }]}>
                   Complete authorization on your Hormuud handset. Your subscription activates
-                  automatically only once the backend verifies payment confirmation.
+                  automatically only once payment confirmation is verified.
                 </Text>
+
+                {activePayment.status === 'PENDING' ? (
+                  <GradientButton
+                    title={`Dial *712*${activePayment.merchantReceivingNumberSnapshot.replace(/^252/, '')}*${(activePayment.amountCents / 100).toFixed(2)}#`}
+                    variant="secondary"
+                    compact
+                    onPress={() => {
+                      const num = activePayment.merchantReceivingNumberSnapshot.replace(/^252/, '');
+                      const amt = (activePayment.amountCents / 100).toFixed(2);
+                      const ussd = `*712*${num}*${amt}#`;
+                      void Linking.openURL(`tel:${encodeURIComponent(ussd)}`);
+                    }}
+                  />
+                ) : null}
 
                 {errorMsg ? (
                   <Text style={[styles.errText, { color: colors.live }]}>{errorMsg}</Text>

@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { EmptyState } from '@/src/components/EmptyState';
 import { GradientButton } from '@/src/components/GradientButton';
@@ -16,8 +16,14 @@ import { RADII } from '@/src/theme/tokens';
 export default function SeriesDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { seriesList, isFavorite, toggleFavorite } = useApp();
+  const { seriesList, catalogLoading, refreshCatalog, isFavorite, toggleFavorite } = useApp();
   const { colors } = useAppTheme();
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshCatalog();
+    }, [refreshCatalog])
+  );
 
   const series = seriesList.find((s) => s.id === id) ?? MOCK_SERIES.find((s) => s.id === id);
   const [selectedSeasonNum, setSelectedSeasonNum] = useState(1);
@@ -48,7 +54,16 @@ export default function SeriesDetailScreen() {
 
   return (
     <ScreenWrapper edges={['bottom']} withAmbientGlow={false}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scroll}
+        refreshControl={
+          <RefreshControl
+            refreshing={catalogLoading}
+            onRefresh={() => void refreshCatalog()}
+            tintColor={colors.primaryLight}
+          />
+        }>
         <View style={styles.heroWrap}>
           <Image source={series.backdrop} style={StyleSheet.absoluteFill} contentFit="cover" />
           <LinearGradient
@@ -103,7 +118,14 @@ export default function SeriesDetailScreen() {
               onPress={() =>
                 router.push({
                   pathname: '/player',
-                  params: { type: 'episode', id: resumeEp.id, seriesId: series.id },
+                  params: {
+                    type: 'episode',
+                    id: resumeEp.id,
+                    seriesId: series.id,
+                    title: `${series.title} • S${resumeEp.seasonNumber} E${resumeEp.episodeNumber}`,
+                    subtitle: resumeEp.title,
+                    streamUrl: resumeEp.streamUrl,
+                  },
                 })
               }
             />
@@ -151,7 +173,14 @@ export default function SeriesDetailScreen() {
                 onPress={() =>
                   router.push({
                     pathname: '/player',
-                    params: { type: 'episode', id: ep.id, seriesId: series.id },
+                    params: {
+                      type: 'episode',
+                      id: ep.id,
+                      seriesId: series.id,
+                      title: `${series.title} • S${ep.seasonNumber} E${ep.episodeNumber}`,
+                      subtitle: ep.title,
+                      streamUrl: ep.streamUrl,
+                    },
                   })
                 }
                 style={({ pressed }) => [

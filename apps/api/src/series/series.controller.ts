@@ -4,6 +4,7 @@ import {
   Get,
   NotFoundException,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -163,5 +164,32 @@ export class SeriesController {
       ipAddress: req.ip ?? null,
     });
     return created;
+  }
+
+  @Roles('super_admin', 'admin', 'content_manager')
+  @Patch('admin/episodes/:id')
+  async updateEpisode(
+    @Param('id') episodeId: string,
+    @Body()
+    dto: {
+      title?: string;
+      description?: string;
+      thumbnailUrl?: string;
+      streamUrl?: string;
+      published?: boolean;
+    },
+    @Req() req: RequestWithUser
+  ) {
+    const updated = await this.repo.updateEpisode(episodeId, dto);
+    if (!updated) throw new NotFoundException(`Episode "${episodeId}" not found.`);
+    await this.audit.log({
+      actor: req.user,
+      action: 'admin.episodes.update',
+      resourceType: 'episode',
+      resourceId: episodeId,
+      metadata: dto,
+      ipAddress: req.ip ?? null,
+    });
+    return { updated: true, id: episodeId };
   }
 }

@@ -126,6 +126,8 @@ export interface AdminChannel {
   brandColor: string;
   secondaryColor: string;
   logoUrl?: string;
+  streamUrl?: string;
+  language?: string;
   category: ChannelCategory;
   country: string;
   providerId: string;

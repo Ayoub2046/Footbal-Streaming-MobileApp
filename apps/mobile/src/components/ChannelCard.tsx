@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../theme/ThemeContext';
 import { RADII } from '../theme/tokens';
 import { Channel } from '../types/domain';
+import { parseExternalLiveUrl } from '../utils/streamEmbed';
 import { ChannelBadge } from './ChannelBadge';
 
 interface ChannelCardProps {
@@ -22,6 +23,7 @@ export function ChannelCard({
   onToggleFavorite,
 }: ChannelCardProps) {
   const { colors } = useAppTheme();
+  const streamMeta = parseExternalLiveUrl(channel.streamUrl);
 
   return (
     <Pressable
@@ -46,6 +48,15 @@ export function ChannelCard({
           <Text style={[styles.name, { color: colors.text }]} numberOfLines={1}>
             {channel.name}
           </Text>
+          {streamMeta.kind === 'youtube' ? (
+            <View style={[styles.freeTag, { backgroundColor: 'rgba(220, 38, 38, 0.22)' }]}>
+              <Text style={[styles.freeTagText, { color: '#F87171' }]}>YOUTUBE</Text>
+            </View>
+          ) : streamMeta.kind === 'facebook' ? (
+            <View style={[styles.freeTag, { backgroundColor: 'rgba(24, 119, 242, 0.22)' }]}>
+              <Text style={[styles.freeTagText, { color: '#60A5FA' }]}>FACEBOOK</Text>
+            </View>
+          ) : null}
           {channel.accessTier === 'FREE' && (
             <View style={[styles.freeTag, { backgroundColor: 'rgba(34, 197, 94, 0.16)' }]}>
               <Text style={[styles.freeTagText, { color: colors.success }]}>FREE</Text>

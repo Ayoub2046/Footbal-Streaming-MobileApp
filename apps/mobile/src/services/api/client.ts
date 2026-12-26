@@ -715,9 +715,63 @@ export class SomStreamApiClient {
   }
 
   async getEvcCheckoutConfig(): Promise<EvcCheckoutConfig> {
-    return this.request<EvcCheckoutConfig>(API_ENDPOINTS.evcCheckoutConfig, {
-      skipAuth: true,
-    });
+    try {
+      return await this.request<EvcCheckoutConfig>(API_ENDPOINTS.evcCheckoutConfig, {
+        skipAuth: true,
+        timeoutMs: 5000,
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+
+      // Live Supabase fallback: read authoritative subscription_plans + public evc-checkout.json (zero secrets)
+      const cfg = getSupabasePublicConfig();
+      const [planRows, storageCfg] = await Promise.all([
+        this.supabaseFetch<any[]>(
+          '/rest/v1/subscription_plans?is_active=eq.true&select=*&order=price_cents.asc'
+        ).catch(() => []),
+        cfg
+          ? fetch(
+              `${cfg.url}/storage/v1/object/public/somstream-media/config/evc-checkout.json?t=${Date.now()}`
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const plans =
+        Array.isArray(planRows) && planRows.length > 0
+          ? planRows.map((p: any) => ({
+              code: String(p.code),
+              name: String(p.name),
+              priceCents: Number(p.price_cents ?? 0),
+              currency: String(p.currency ?? 'USD'),
+              durationDays: p.duration_days !== null ? Number(p.duration_days) : null,
+            }))
+          : storageCfg?.plans ?? [
+              { code: 'free', name: 'Free Tier', priceCents: 0, currency: 'USD', durationDays: null },
+              { code: 'weekly', name: 'Weekly Pass', priceCents: 299, currency: 'USD', durationDays: 7 },
+              { code: 'monthly', name: 'Monthly Premium', priceCents: 300, currency: 'USD', durationDays: 30 },
+              { code: 'yearly', name: 'Yearly VIP', priceCents: 500, currency: 'USD', durationDays: 365 },
+            ];
+
+      return {
+        provider: storageCfg?.provider ?? 'Hormuud EVC Plus',
+        isTestMode: storageCfg?.isTestMode !== false,
+        modeBanner:
+          storageCfg?.modeBanner ??
+          'TEST MODE — Official Hormuud EVC Plus Merchant API pending activation. Use USSD dial code below or wait for live merchant confirmation.',
+        merchant: {
+          businessName: storageCfg?.merchant?.businessName ?? 'SomStream Media Ltd',
+          receivingNumber: storageCfg?.merchant?.receivingNumber ?? '252610000000',
+          currency: storageCfg?.merchant?.currency ?? 'USD',
+          status: storageCfg?.merchant?.status ?? 'active',
+          apiIntegrationStatus:
+            storageCfg?.merchant?.apiIntegrationStatus ??
+            (storageCfg?.isTestMode === false ? 'live_verified' : 'test_mode'),
+        },
+        plans,
+      };
+    }
   }
 
   async initiateEvcPayment(params: {
@@ -726,27 +780,131 @@ export class SomStreamApiClient {
     idempotencyKey: string;
     testScenario?: string;
   }) {
-    return this.request<{
-      duplicatePrevented: boolean;
-      isTestMode: boolean;
-      payment: EvcPaymentRecordDto;
-      authorizationPrompt: string;
-    }>(API_ENDPOINTS.evcInitiate, {
-      method: 'POST',
-      body: JSON.stringify(params),
-    });
+    try {
+      return await this.request<{
+        duplicatePrevented: boolean;
+        isTestMode: boolean;
+        payment: EvcPaymentRecordDto;
+        authorizationPrompt: string;
+      }>(API_ENDPOINTS.evcInitiate, {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+
+      // Direct Supabase fallback: NEVER fake SUCCESS — create an honest PENDING checkout reference with live plan amount & USSD dial instructions
+      const cfg = await this.getEvcCheckoutConfig();
+      const matchedPlan = cfg.plans.find((p) => p.code === params.planCode);
+      const amountCents = matchedPlan?.priceCents ?? (params.planCode === 'weekly' ? 299 : params.planCode === 'monthly' ? 300 : 500);
+      const amountStr = (amountCents / 100).toFixed(2);
+      const referenceId = `SOM-EVC-${Date.now().toString(36).toUpperCase()}`;
+      const nowIso = new Date().toISOString();
+      const expiresIso = new Date(Date.now() + 15 * 60_000).toISOString();
+
+      const payment: EvcPaymentRecordDto = {
+        id: referenceId,
+        referenceId,
+        planCode: params.planCode,
+        payerPhone: params.payerPhone,
+        amountCents,
+        currency: cfg.merchant.currency || 'USD',
+        status: 'PENDING',
+        merchantBusinessNameSnapshot: cfg.merchant.businessName,
+        merchantReceivingNumberSnapshot: cfg.merchant.receivingNumber,
+        isTestMode: true,
+        failureReason: null,
+        expiresAt: expiresIso,
+        verifiedAt: null,
+        createdAt: nowIso,
+      };
+
+      const ussdShortNumber = cfg.merchant.receivingNumber.replace(/^252/, '');
+      return {
+        duplicatePrevented: false,
+        isTestMode: true,
+        payment,
+        authorizationPrompt: `EVC Plus Checkout Request Created (Ref: ${referenceId}). Dial *712*${ussdShortNumber}*${amountStr}# from ${params.payerPhone} to pay ${cfg.merchant.businessName} ($${amountStr}). Subscription activates only after verified Hormuud confirmation.`,
+      };
+    }
   }
 
   async getEvcPaymentStatus(referenceId: string) {
-    return this.request<{ payment: EvcPaymentRecordDto }>(
-      API_ENDPOINTS.evcStatus(referenceId)
-    );
+    try {
+      return await this.request<{ payment: EvcPaymentRecordDto }>(
+        API_ENDPOINTS.evcStatus(referenceId)
+      );
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      const token = await getSecureToken();
+      if (token) {
+        const rows = await this.supabaseFetch<any[]>(
+          `/rest/v1/payments?reference_id=eq.${encodeURIComponent(referenceId)}&select=*&limit=1`,
+          { accessToken: token }
+        ).catch(() => []);
+        if (rows?.[0]) {
+          const r = rows[0];
+          return {
+            payment: {
+              id: r.id,
+              referenceId: r.reference_id,
+              planCode: r.metadata?.planCode ?? 'monthly',
+              payerPhone: r.payer_phone ?? '',
+              amountCents: Number(r.amount_cents ?? 0),
+              currency: r.currency ?? 'USD',
+              status: r.status,
+              merchantBusinessNameSnapshot:
+                r.merchant_business_name_snapshot ?? 'SomStream Media Ltd',
+              merchantReceivingNumberSnapshot:
+                r.merchant_receiving_number_snapshot ?? '252610000000',
+              isTestMode: Boolean(r.is_test_mode ?? true),
+              failureReason: r.failure_reason ?? null,
+              expiresAt: r.expires_at ?? new Date().toISOString(),
+              verifiedAt: r.verified_at ?? null,
+              createdAt: r.created_at ?? new Date().toISOString(),
+            },
+          };
+        }
+      }
+      throw new Error(
+        `Transaction ${referenceId} is PENDING. Subscription activates automatically once Hormuud EVC Plus confirms payment.`
+      );
+    }
   }
 
   async fetchMyPayments() {
-    return this.request<{ total: number; items: EvcPaymentRecordDto[] }>(
-      API_ENDPOINTS.userPayments
-    );
+    try {
+      return await this.request<{ total: number; items: EvcPaymentRecordDto[] }>(
+        API_ENDPOINTS.userPayments
+      );
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+      const token = await getSecureToken();
+      if (!token) return { total: 0, items: [] };
+      const rows = await this.supabaseFetch<any[]>(
+        '/rest/v1/payments?select=*&order=created_at.desc&limit=30',
+        { accessToken: token }
+      ).catch(() => []);
+      const items: EvcPaymentRecordDto[] = (rows ?? []).map((r: any) => ({
+        id: r.id,
+        referenceId: r.reference_id,
+        planCode: r.metadata?.planCode ?? 'monthly',
+        payerPhone: r.payer_phone ?? '',
+        amountCents: Number(r.amount_cents ?? 0),
+        currency: r.currency ?? 'USD',
+        status: r.status,
+        merchantBusinessNameSnapshot:
+          r.merchant_business_name_snapshot ?? 'SomStream Media Ltd',
+        merchantReceivingNumberSnapshot:
+          r.merchant_receiving_number_snapshot ?? '252610000000',
+        isTestMode: Boolean(r.is_test_mode ?? true),
+        failureReason: r.failure_reason ?? null,
+        expiresAt: r.expires_at ?? new Date().toISOString(),
+        verifiedAt: r.verified_at ?? null,
+        createdAt: r.created_at ?? new Date().toISOString(),
+      }));
+      return { total: items.length, items };
+    }
   }
 
   async fetchLiveChannels(filters?: { category?: string; country?: string; language?: string }) {
@@ -839,6 +997,25 @@ export class SomStreamApiClient {
       });
     } catch (err) {
       if (!isHostUnreachableError(err)) throw err;
+
+      // Primary live fallback: read published series+seasons+episodes snapshot synced to Supabase Storage
+      const cfg = getSupabasePublicConfig();
+      if (cfg) {
+        try {
+          const snapRes = await fetch(
+            `${cfg.url}/storage/v1/object/public/somstream-media/config/series-catalog.json?t=${Date.now()}`
+          );
+          if (snapRes.ok) {
+            const snap = (await snapRes.json()) as { total?: number; items?: any[] };
+            if (Array.isArray(snap.items) && snap.items.length > 0) {
+              return { total: snap.items.length, items: snap.items };
+            }
+          }
+        } catch {
+          // Fall through to direct Supabase REST query
+        }
+      }
+
       const rows = await this.supabaseFetch<any[]>(
         '/rest/v1/series?is_published=eq.true&select=*,seasons(*,episodes(*))&order=created_at.desc'
       );

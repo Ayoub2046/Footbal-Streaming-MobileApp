@@ -136,8 +136,9 @@ export class ChannelsController {
       playlistId: dto.playlistId ?? null,
       sourceType: licenseType === 'LICENSED_CHANNEL' ? 'LICENSED_PROVIDER' : 'IPTV_ORG_DEV',
       licenseType,
-      enabled: dto.enabled ?? false,
-      channelStatus: dto.enabled ? 'ACTIVE' : 'UNTESTED',
+      enabled: dto.enabled ?? true,
+      channelStatus: (dto.enabled ?? true) ? 'ACTIVE' : 'UNTESTED',
+      brandColor: dto.brandColor,
     });
 
     await this.audit.log({

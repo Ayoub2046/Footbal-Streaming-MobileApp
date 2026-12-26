@@ -421,6 +421,7 @@ export class SupabaseRepositoryService {
       .select('*')
       .maybeSingle();
     if (error) throw new Error(`Failed updating plan: ${error.message}`);
+    void this.syncPublicEvcCheckoutToStorage();
     return data ? this.mapPlanRow(data) : null;
   }
 
@@ -929,8 +930,16 @@ export class SupabaseRepositoryService {
         slug: s.slug,
         title: s.title,
         description: s.description ?? '',
-        posterUrl: s.poster_url ?? '/images/poster-stadium.jpg',
-        backdropUrl: s.backdrop_url ?? s.poster_url ?? '/images/poster-stadium.jpg',
+        posterUrl:
+          s.poster_url && s.poster_url !== '/images/poster-stadium.jpg'
+            ? s.poster_url
+            : '/images/poster-mogadishu.jpg',
+        backdropUrl:
+          (s.backdrop_url && s.backdrop_url !== '/images/poster-stadium.jpg'
+            ? s.backdrop_url
+            : s.poster_url && s.poster_url !== '/images/poster-stadium.jpg'
+              ? s.poster_url
+              : '/images/poster-horizon.jpg'),
         genre: genres[0],
         genres,
         releaseYear: Number(s.release_year ?? 2026),
@@ -950,7 +959,12 @@ export class SupabaseRepositoryService {
               title: e.title,
               description: e.description ?? '',
               durationMinutes: Number(e.duration_minutes ?? 45),
-              thumbnailUrl: e.thumbnail_url ?? s.poster_url ?? '/images/poster-stadium.jpg',
+              thumbnailUrl:
+                e.thumbnail_url && e.thumbnail_url !== '/images/poster-stadium.jpg'
+                  ? e.thumbnail_url
+                  : s.poster_url && s.poster_url !== '/images/poster-stadium.jpg'
+                    ? s.poster_url
+                    : '/images/poster-mogadishu.jpg',
               mediaAssetKey: `vod/series/${s.slug}/s${sn.season_number}e${e.episode_number}/master.m3u8`,
               streamUrl: e.stream_url ?? DEFAULT_SAMPLE_STREAM,
               published: Boolean(e.is_published),
@@ -991,8 +1005,8 @@ export class SupabaseRepositoryService {
         slug,
         title: input.title.trim(),
         description: input.description.trim(),
-        poster_url: input.posterUrl ?? '/images/poster-stadium.jpg',
-        backdrop_url: input.backdropUrl ?? input.posterUrl ?? '/images/poster-stadium.jpg',
+        poster_url: input.posterUrl ?? '/images/poster-mogadishu.jpg',
+        backdrop_url: input.backdropUrl ?? input.posterUrl ?? '/images/poster-horizon.jpg',
         genres: input.genres?.length ? input.genres : ['Drama'],
         release_year: input.releaseYear ?? 2026,
         rating: 4.6,
@@ -1010,6 +1024,7 @@ export class SupabaseRepositoryService {
       release_year: data.release_year,
     });
 
+    await this.syncPublicSeriesCatalogToStorage();
     return (await this.getSeriesByIdOrSlug(data.id, false))!;
   }
 
@@ -1054,7 +1069,10 @@ export class SupabaseRepositoryService {
       title: input.title.trim(),
       description: input.description?.trim() ?? '',
       duration_minutes: input.durationMinutes ?? 45,
-      thumbnail_url: input.thumbnailUrl ?? '/images/poster-stadium.jpg',
+      thumbnail_url:
+        input.thumbnailUrl && input.thumbnailUrl !== '/images/poster-stadium.jpg'
+          ? input.thumbnailUrl
+          : '/images/poster-mogadishu.jpg',
       is_published: input.published ?? true,
     };
     if (this.supabase.capabilities.episodesHasStreamUrl && input.streamUrl) {
@@ -1064,6 +1082,8 @@ export class SupabaseRepositoryService {
     const { data, error } = await this.db.from('episodes').insert(row).select('*').single();
     if (error) throw new Error(`Failed creating episode: ${error.message}`);
 
+    await this.syncPublicSeriesCatalogToStorage();
+
     return {
       id: data.id,
       seriesId: data.series_id,
@@ -1072,11 +1092,96 @@ export class SupabaseRepositoryService {
       title: data.title,
       description: data.description ?? '',
       durationMinutes: Number(data.duration_minutes ?? 45),
-      thumbnailUrl: data.thumbnail_url ?? '/images/poster-stadium.jpg',
+      thumbnailUrl: data.thumbnail_url ?? '/images/poster-mogadishu.jpg',
       mediaAssetKey: `vod/series/${seriesId}/s${input.seasonNumber}e${data.episode_number}/master.m3u8`,
       streamUrl: data.stream_url ?? input.streamUrl ?? DEFAULT_SAMPLE_STREAM,
       published: Boolean(data.is_published),
     };
+  }
+
+  async updateEpisode(
+    episodeId: string,
+    patch: {
+      title?: string;
+      description?: string;
+      thumbnailUrl?: string;
+      streamUrl?: string;
+      published?: boolean;
+    }
+  ): Promise<boolean> {
+    if (!this.isUuid(episodeId)) return false;
+    const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (patch.title !== undefined) row.title = patch.title.trim();
+    if (patch.description !== undefined) row.description = patch.description.trim();
+    if (patch.thumbnailUrl !== undefined) row.thumbnail_url = patch.thumbnailUrl;
+    if (patch.published !== undefined) row.is_published = patch.published;
+    if (patch.streamUrl !== undefined && this.supabase.capabilities.episodesHasStreamUrl) {
+      row.stream_url = patch.streamUrl;
+    }
+    const { error } = await this.db.from('episodes').update(row).eq('id', episodeId);
+    if (error) throw new Error(`Failed updating episode: ${error.message}`);
+    await this.syncPublicSeriesCatalogToStorage();
+    return true;
+  }
+
+  async syncPublicSeriesCatalogToStorage(): Promise<void> {
+    try {
+      const items = await this.listSeries({ publishedOnly: true });
+      const payload = Buffer.from(
+        JSON.stringify({ total: items.length, items, updatedAt: new Date().toISOString() }, null, 2),
+        'utf8'
+      );
+      await this.db.storage.from('somstream-media').upload('config/series-catalog.json', payload, {
+        contentType: 'application/json',
+        upsert: true,
+      });
+    } catch (err) {
+      this.logger.warn(`syncPublicSeriesCatalogToStorage skipped: ${(err as Error).message}`);
+    }
+  }
+
+  async syncPublicEvcCheckoutToStorage(): Promise<void> {
+    try {
+      const [settings, plans] = await Promise.all([
+        this.getPaymentSettings(),
+        this.listSubscriptionPlans(true),
+      ]);
+      const isTestMode = settings.apiIntegrationStatus !== 'live_verified';
+      const payload = Buffer.from(
+        JSON.stringify(
+          {
+            provider: 'Hormuud EVC Plus',
+            isTestMode,
+            modeBanner: isTestMode
+              ? 'TEST MODE — Official Hormuud EVC Plus Merchant API integration pending live activation.'
+              : 'LIVE MODE — Official Hormuud EVC Plus Merchant Gateway.',
+            merchant: {
+              businessName: settings.merchantBusinessName,
+              receivingNumber: settings.merchantReceivingNumber,
+              currency: settings.currency,
+              status: settings.merchantStatus,
+            },
+            plans: plans.map((p) => ({
+              code: p.code,
+              name: p.name,
+              priceCents: p.priceCents,
+              currency: p.currency,
+              durationDays: p.durationDays,
+            })),
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      await this.db.storage.from('somstream-media').upload('config/evc-checkout.json', payload, {
+        contentType: 'application/json',
+        upsert: true,
+      });
+    } catch (err) {
+      this.logger.warn(`syncPublicEvcCheckoutToStorage skipped: ${(err as Error).message}`);
+    }
   }
 
   async findEpisodeWithSeries(
@@ -1262,6 +1367,7 @@ export class SupabaseRepositoryService {
     licenseType?: 'TEST_CHANNEL' | 'LICENSED_CHANNEL';
     channelStatus?: ChannelRecord['channelStatus'];
     enabled?: boolean;
+    brandColor?: string;
   }): Promise<ChannelRecord> {
     await this.ensureLookups();
     const slug = `${input.name
@@ -1296,7 +1402,7 @@ export class SupabaseRepositoryService {
           .toUpperCase() ||
         'TV',
       logo_url: input.logoUrl ?? null,
-      brand_color: '#7C3AED',
+      brand_color: input.brandColor ?? '#7C3AED',
       secondary_color: '#2563EB',
       country_code: input.country.trim() || 'International',
       language: input.language?.trim() || 'International',
@@ -2019,6 +2125,7 @@ export class SupabaseRepositoryService {
       .update(updateRow)
       .eq('provider_code', 'hormuud_evc_plus');
     if (error) throw new Error(`Failed updating payment_settings: ${error.message}`);
+    void this.syncPublicEvcCheckoutToStorage();
     return this.getPaymentSettings();
   }
 

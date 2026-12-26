@@ -67,6 +67,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const {
     isAuthenticated,
+    apiSynced,
     currentAdmin,
     movies,
     channels,
@@ -319,9 +320,15 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs font-semibold text-emerald-300">
+            <div
+              className={`hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-semibold ${
+                apiSynced
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+              }`}
+            >
               <Radio className="w-3.5 h-3.5 animate-pulse" />
-              <span>Phase 2 Admin • Mock API Mode</span>
+              <span>{apiSynced ? 'Live Supabase Connected' : 'API Reconnecting...'}</span>
             </div>
 
             {/* Notifications Bell */}

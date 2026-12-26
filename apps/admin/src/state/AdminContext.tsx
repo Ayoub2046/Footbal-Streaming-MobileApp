@@ -99,6 +99,8 @@ interface ApiChannelItem {
   brandColor?: string;
   secondaryColor?: string;
   logoUrl?: string;
+  streamUrl?: string;
+  language?: string;
   category?: ChannelCategory;
   country?: string;
   providerId?: string;
@@ -262,12 +264,16 @@ interface AdminContextValue {
 
   addSeries: (series: Omit<AdminSeries, 'id' | 'updatedAt'>) => void;
   toggleSeriesPublish: (seriesId: string) => void;
-  addEpisode: (episode: Omit<AdminEpisode, 'id' | 'viewsCount'>) => void;
+  addEpisode: (
+    episode: Omit<AdminEpisode, 'id' | 'viewsCount'>
+  ) => Promise<{ ok: boolean; error?: string }>;
   toggleEpisodePublish: (episodeId: string) => void;
 
   toggleChannelEnabled: (channelId: string) => void;
   testChannelStream: (channelId: string) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
-  addChannel: (channel: Omit<AdminChannel, 'id' | 'viewerCount' | 'lastTestedAt'>) => void;
+  addChannel: (
+    channel: Omit<AdminChannel, 'id' | 'viewerCount' | 'lastTestedAt'>
+  ) => Promise<{ ok: boolean; error?: string }>;
   updateChannel: (channelId: string, patch: Partial<AdminChannel>) => void;
   addEpgProgram: (channelId: string, program: Omit<AdminEpgProgram, 'id'>) => void;
 
@@ -440,6 +446,8 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
             brandColor: c.brandColor ?? '#7C3AED',
             secondaryColor: c.secondaryColor ?? '#2563EB',
             logoUrl: c.logoUrl,
+            streamUrl: c.streamUrl,
+            language: c.language ?? 'Somali',
             category: c.category ?? 'Entertainment',
             country: c.country ?? 'Somalia',
             providerId: c.providerId ?? '',
@@ -519,7 +527,12 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
                 title: ep.title,
                 description: ep.description ?? '',
                 durationLabel: `${Number(ep.durationMinutes ?? 45)}m`,
-                thumbnailUrl: ep.thumbnailUrl ?? s.posterUrl ?? '/images/poster-stadium.jpg',
+                thumbnailUrl:
+                  ep.thumbnailUrl && ep.thumbnailUrl !== '/images/poster-stadium.jpg'
+                    ? ep.thumbnailUrl
+                    : s.posterUrl && s.posterUrl !== '/images/poster-stadium.jpg'
+                      ? s.posterUrl
+                      : '/images/poster-mogadishu.jpg',
                 streamUrl: ep.streamUrl ?? '',
                 published: Boolean(ep.published),
                 viewsCount: 0,
@@ -531,8 +544,14 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
             id: s.id,
             title: s.title,
             description: s.description ?? '',
-            posterUrl: s.posterUrl ?? '/images/poster-stadium.jpg',
-            backdropUrl: s.backdropUrl ?? s.posterUrl ?? '/images/poster-stadium.jpg',
+            posterUrl:
+              s.posterUrl && s.posterUrl !== '/images/poster-stadium.jpg'
+                ? s.posterUrl
+                : '/images/poster-mogadishu.jpg',
+            backdropUrl:
+              s.backdropUrl && s.backdropUrl !== '/images/poster-stadium.jpg'
+                ? s.backdropUrl
+                : '/images/poster-horizon.jpg',
             genre: genres[0],
             genres,
             releaseYear: Number(s.releaseYear ?? 2026),
@@ -875,34 +894,53 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const addEpisode = useCallback(
-    (input: Omit<AdminEpisode, 'id' | 'viewsCount'>) => {
+    async (
+      input: Omit<AdminEpisode, 'id' | 'viewsCount'>
+    ): Promise<{ ok: boolean; error?: string }> => {
       const parsedMins = parseInt(input.durationLabel.replace(/[^0-9]/g, ''), 10) || 45;
-      adminApiFetch(`/api/admin/series/${input.seriesId}/episodes`, {
-        method: 'POST',
-        body: {
-          seasonNumber: input.seasonNumber,
-          episodeNumber: input.episodeNumber,
-          title: input.title,
-          description: input.description,
-          durationMinutes: parsedMins,
-          thumbnailUrl: input.thumbnailUrl,
-          streamUrl: input.streamUrl,
-          published: input.published,
-        },
-      })
-        .then(() => refreshFromDatabase())
-        .catch(() => {
-          setEpisodes((prev) => [{ ...input, id: `ep_${Date.now()}`, viewsCount: 0 }, ...prev]);
+      try {
+        await adminApiFetch(`/api/admin/series/${input.seriesId}/episodes`, {
+          method: 'POST',
+          body: {
+            seasonNumber: input.seasonNumber,
+            episodeNumber: input.episodeNumber,
+            title: input.title,
+            description: input.description,
+            durationMinutes: parsedMins,
+            thumbnailUrl: input.thumbnailUrl,
+            streamUrl: input.streamUrl,
+            published: input.published,
+          },
         });
+        await refreshFromDatabase();
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed saving episode to Supabase.',
+        };
+      }
     },
     [refreshFromDatabase]
   );
 
-  const toggleEpisodePublish = useCallback((episodeId: string) => {
-    setEpisodes((prev) =>
-      prev.map((e) => (e.id === episodeId ? { ...e, published: !e.published } : e))
-    );
-  }, []);
+  const toggleEpisodePublish = useCallback(
+    (episodeId: string) => {
+      const target = episodes.find((e) => e.id === episodeId);
+      if (!target) return;
+      const next = !target.published;
+      setEpisodes((prev) =>
+        prev.map((e) => (e.id === episodeId ? { ...e, published: next } : e))
+      );
+      adminApiFetch(`/api/admin/episodes/${episodeId}`, {
+        method: 'PATCH',
+        body: { published: next },
+      })
+        .then(() => refreshFromDatabase())
+        .catch(() => undefined);
+    },
+    [episodes, refreshFromDatabase]
+  );
 
   const toggleChannelEnabled = useCallback(
     (channelId: string) => {
@@ -958,26 +996,33 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addChannel = useCallback(
-    (input: Omit<AdminChannel, 'id' | 'viewerCount' | 'lastTestedAt'>) => {
-      adminApiFetch('/api/admin/channels', {
-        method: 'POST',
-        body: {
-          name: input.name,
-          shortCode: input.shortCode,
-          category: input.category,
-          country: input.country,
-          accessTier: input.accessTier,
-          enabled: input.enabled,
-          licenseType: 'TEST_CHANNEL',
-        },
-      })
-        .then(() => refreshFromDatabase())
-        .catch(() => {
-          setChannels((prev) => [
-            { ...input, id: `ch_${Date.now()}`, viewerCount: 0, lastTestedAt: 'Just now' },
-            ...prev,
-          ]);
+    async (
+      input: Omit<AdminChannel, 'id' | 'viewerCount' | 'lastTestedAt'>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        await adminApiFetch('/api/admin/channels', {
+          method: 'POST',
+          body: {
+            name: input.name,
+            shortCode: input.shortCode,
+            category: input.category,
+            country: input.country,
+            language: input.language || 'Somali',
+            streamUrl: input.streamUrl,
+            brandColor: input.brandColor,
+            accessTier: input.accessTier,
+            enabled: input.enabled,
+            licenseType: 'TEST_CHANNEL',
+          },
         });
+        await refreshFromDatabase();
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed saving live channel to Supabase.',
+        };
+      }
     },
     [refreshFromDatabase]
   );
@@ -991,6 +1036,9 @@ export function AdminProvider({ children }: { children: React.ReactNode }) {
           name: patch.name,
           category: patch.category,
           country: patch.country,
+          language: patch.language,
+          streamUrl: patch.streamUrl,
+          brandColor: patch.brandColor,
           accessTier: patch.accessTier,
           enabled: patch.enabled,
         },
