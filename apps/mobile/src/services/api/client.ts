@@ -753,6 +753,40 @@ export class SomStreamApiClient {
     }
   }
 
+  async uploadAvatarImage(dataUrl: string): Promise<string> {
+    let token = await getSecureToken();
+    if (!token) {
+      const refreshed = await this.refreshTokens();
+      if (refreshed) token = await getSecureToken();
+    }
+    if (!token) {
+      throw new HttpStatusError('Please sign in again to upload a profile photo.', 401);
+    }
+
+    const doUpload = async (bearer: string) =>
+      this.supabaseFetch<{ uploaded: boolean; avatarUrl: string }>('/functions/v1/upload-avatar', {
+        method: 'POST',
+        accessToken: bearer,
+        body: JSON.stringify({ dataUrl }),
+      });
+
+    try {
+      const res = await doUpload(token);
+      if (!res?.avatarUrl) throw new Error('Avatar upload did not return a URL.');
+      return res.avatarUrl;
+    } catch (err) {
+      if (isAuthInvalidError(err)) {
+        const refreshed = await this.refreshTokens();
+        const freshToken = refreshed ? await getSecureToken() : null;
+        if (freshToken) {
+          const retryRes = await doUpload(freshToken);
+          if (retryRes?.avatarUrl) return retryRes.avatarUrl;
+        }
+      }
+      throw err;
+    }
+  }
+
   async forgotPassword(phoneOrEmail: string) {
     const clean = phoneOrEmail.trim();
     try {

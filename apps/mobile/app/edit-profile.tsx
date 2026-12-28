@@ -14,10 +14,12 @@ import {
 } from 'react-native';
 import { GlassInput } from '@/src/components/GlassInput';
 import { GradientButton } from '@/src/components/GradientButton';
+import { PhotoUploadButton } from '@/src/components/PhotoUploadButton';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { TeamCrest } from '@/src/components/TeamCrest';
 import { APP_IMAGES } from '@/src/data/assets';
 import { FOOTBALL_TEAMS } from '@/src/data/footballTeams';
+import { apiClient } from '@/src/services/api/client';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
@@ -75,12 +77,36 @@ export default function EditProfileScreen() {
     user.favoriteClubId ?? 'tm_north_madrid'
   );
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? '');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   const previewAvatarSource =
-    avatarUrl.trim().startsWith('http') ? { uri: avatarUrl.trim() } : APP_IMAGES.avatarDefault;
+    avatarUrl.trim().startsWith('http') || avatarUrl.trim().startsWith('data:image/')
+      ? { uri: avatarUrl.trim() }
+      : APP_IMAGES.avatarDefault;
+
+  const handlePhotoPicked = async (dataUrl: string) => {
+    setErrorMsg('');
+    setSavedMsg('');
+    setAvatarUrl(dataUrl);
+    setUploadingPhoto(true);
+    try {
+      const publicUrl = await apiClient.uploadAvatarImage(dataUrl);
+      setAvatarUrl(publicUrl);
+      await updateUserProfile({ avatarUrl: publicUrl });
+      setSavedMsg('Profile photo uploaded & saved!');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Could not upload photo. Please check your internet connection.'
+      );
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   const handleSave = async () => {
     const cleanName = fullName.trim();
@@ -94,6 +120,10 @@ export default function EditProfileScreen() {
     setSaving(true);
 
     const cleanHandle = username.trim().replace(/[^a-zA-Z0-9._]/g, '');
+    const safeAvatarUrl =
+      avatarUrl.trim() === '' || avatarUrl.trim().startsWith('http')
+        ? avatarUrl.trim()
+        : user.avatarUrl ?? '';
     const res = await updateUserProfile({
       fullName: cleanName,
       username: cleanHandle ? `@${cleanHandle}` : user.username,
@@ -101,7 +131,7 @@ export default function EditProfileScreen() {
       country,
       bio: bio.trim(),
       favoriteClubId,
-      avatarUrl: avatarUrl.trim(),
+      avatarUrl: safeAvatarUrl,
     });
 
     setSaving(false);
@@ -132,7 +162,7 @@ export default function EditProfileScreen() {
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}>
-          {/* Live Avatar Hero */}
+          {/* Live Avatar Hero + Gallery Upload */}
           <View style={styles.avatarBox}>
             <View style={[styles.avatarRing, { borderColor: colors.primary }]}>
               <Image source={previewAvatarSource} style={styles.avatarImg} contentFit="cover" />
@@ -143,6 +173,13 @@ export default function EditProfileScreen() {
             <Text style={[styles.avatarHint, { color: colors.textSecondary }]}>
               {user.email}
             </Text>
+            <View style={{ marginTop: 8, width: '100%', alignItems: 'center' }}>
+              <PhotoUploadButton
+                uploading={uploadingPhoto}
+                onImagePicked={(dataUrl) => void handlePhotoPicked(dataUrl)}
+                onError={(msg) => setErrorMsg(msg)}
+              />
+            </View>
           </View>
 
           {/* Avatar Presets */}
@@ -211,15 +248,6 @@ export default function EditProfileScreen() {
               onChangeText={setPhoneNumber}
               keyboardType="phone-pad"
               placeholder="+25261..."
-            />
-
-            <GlassInput
-              label="Custom Photo URL (Optional)"
-              iconName="image-outline"
-              value={avatarUrl}
-              onChangeText={setAvatarUrl}
-              autoCapitalize="none"
-              placeholder="https://..."
             />
 
             {/* Bio Field */}
