@@ -12,6 +12,10 @@ export interface UserProfile {
   phoneNumber?: string;
   phoneVerified?: boolean;
   avatar: MediaImageSource;
+  avatarUrl?: string;
+  bio?: string;
+  country?: string;
+  favoriteClubId?: string;
   subscriptionTier: 'Free' | 'Weekly' | 'Monthly' | 'Yearly';
   subscriptionStatus: 'Active' | 'Free Tier' | 'Expired';
   subscriptionExpiresAt?: string;
@@ -127,6 +131,50 @@ export interface Channel {
 export type SportType = 'Football' | 'Basketball' | 'Tennis' | 'Other';
 export type MatchStatus = 'LIVE' | 'UPCOMING' | 'FINISHED';
 
+export type PlayerPosition = 'GK' | 'DEF' | 'MID' | 'FWD';
+
+export interface LineupPlayer {
+  id: string;
+  number: number;
+  name: string;
+  shortName: string;
+  position: PlayerPosition;
+  rating: number;
+  nationality: string;
+  age: number;
+  goals?: number;
+  assists?: number;
+  isCaptain?: boolean;
+  /** Pitch horizontal position 0..100 (left to right) */
+  x?: number;
+  /** Pitch vertical position 0..100 (0 = opponent goal, 100 = own goalkeeper) */
+  y?: number;
+}
+
+export interface TeamRecentMatch {
+  id: string;
+  date: string;
+  competition: string;
+  opponentName: string;
+  opponentShort: string;
+  isHome: boolean;
+  goalsFor: number;
+  goalsAgainst: number;
+  result: 'W' | 'D' | 'L';
+}
+
+export interface TeamSeasonStats {
+  played: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  cleanSheets: number;
+  points: number;
+  leagueRank: number;
+}
+
 export interface TeamInfo {
   id: string;
   name: string;
@@ -135,7 +183,42 @@ export interface TeamInfo {
   secondaryColor: string;
   league: string;
   country: string;
-  form?: string[];
+  form?: ('W' | 'D' | 'L' | string)[];
+  city?: string;
+  stadium?: string;
+  stadiumCapacity?: string;
+  foundedYear?: number;
+  manager?: string;
+  formation?: string;
+  trophiesSummary?: string;
+  regionGroup?: 'Europe & World' | 'Somalia Regions';
+  seasonStats?: TeamSeasonStats;
+  startingXI?: LineupPlayer[];
+  substitutes?: LineupPlayer[];
+  recentMatches?: TeamRecentMatch[];
+}
+
+export interface MatchEvent {
+  id: string;
+  minute: string;
+  team: 'home' | 'away';
+  type: 'goal' | 'yellow' | 'red' | 'sub';
+  playerName: string;
+  assistOrDetail?: string;
+}
+
+export interface MatchHeadToHead {
+  homeWins: number;
+  draws: number;
+  awayWins: number;
+  lastMeetings: {
+    date: string;
+    competition: string;
+    homeShort: string;
+    awayShort: string;
+    homeScore: number;
+    awayScore: number;
+  }[];
 }
 
 export interface SportsMatch {
@@ -160,7 +243,15 @@ export interface SportsMatch {
     shotsAway: number;
     shotsOnTargetHome: number;
     shotsOnTargetAway: number;
+    cornersHome?: number;
+    cornersAway?: number;
+    passAccuracyHome?: number;
+    passAccuracyAway?: number;
+    foulsHome?: number;
+    foulsAway?: number;
   };
+  events?: MatchEvent[];
+  headToHead?: MatchHeadToHead;
   isMockData: true;
 }
 

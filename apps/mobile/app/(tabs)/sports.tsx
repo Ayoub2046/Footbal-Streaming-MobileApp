@@ -15,7 +15,9 @@ import { GradientButton } from '@/src/components/GradientButton';
 import { MatchCard } from '@/src/components/MatchCard';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { SectionHeader } from '@/src/components/SectionHeader';
+import { TeamCrest } from '@/src/components/TeamCrest';
 import { APP_IMAGES } from '@/src/data/assets';
+import { ENRICHED_FOOTBALL_MATCHES, FOOTBALL_TEAMS } from '@/src/data/footballTeams';
 import { MOCK_HIGHLIGHTS, MOCK_MATCHES } from '@/src/data/mockData';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
@@ -24,30 +26,49 @@ import { SportType } from '@/src/types/domain';
 
 const SPORT_TABS: SportType[] = ['Football', 'Basketball', 'Tennis', 'Other'];
 const MATCH_FILTERS = ['All', 'Live', 'Upcoming', 'Finished'] as const;
+const CLUB_FILTERS = ['All Clubs', 'Europe & World', 'Somalia Regions'] as const;
 
 export default function SportsScreen() {
   const router = useRouter();
-  const { reminderMatchIds, toggleMatchReminder } = useApp();
+  const { liveChannels, reminderMatchIds, toggleMatchReminder } = useApp();
   const { colors } = useAppTheme();
 
   const [selectedSport, setSelectedSport] = useState<SportType>('Football');
   const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [clubRegion, setClubRegion] = useState<string>('All Clubs');
 
-  const featuredMatch = MOCK_MATCHES[0];
+  const allMatches = useMemo(() => {
+    const nonFootball = MOCK_MATCHES.filter((m) => m.sport !== 'Football');
+    return [...ENRICHED_FOOTBALL_MATCHES, ...nonFootball];
+  }, []);
+
+  const featuredMatch = ENRICHED_FOOTBALL_MATCHES[0];
+  const sportsChannel =
+    liveChannels.find((c) => c.category === 'Sports') ?? liveChannels[0];
 
   const matches = useMemo(() => {
-    return MOCK_MATCHES.filter((m) => {
+    return allMatches.filter((m) => {
       const sportOk = m.sport === selectedSport;
       const statusOk =
         statusFilter === 'All' || m.status === statusFilter.toUpperCase();
       return sportOk && statusOk;
     });
-  }, [selectedSport, statusFilter]);
+  }, [allMatches, selectedSport, statusFilter]);
+
+  const filteredClubs = useMemo(() => {
+    if (clubRegion === 'All Clubs') return FOOTBALL_TEAMS;
+    return FOOTBALL_TEAMS.filter((c) => c.regionGroup === clubRegion);
+  }, [clubRegion]);
 
   return (
     <ScreenWrapper edges={['top']}>
       <View style={styles.header}>
-        <Text style={[styles.title, { color: colors.text }]}>Sports</Text>
+        <View>
+          <Text style={[styles.title, { color: colors.text }]}>Football & Sports</Text>
+          <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+            Live Matches • Team Lineups • Club Records & Form
+          </Text>
+        </View>
         <Pressable
           onPress={() => router.push('/search')}
           style={[styles.iconBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -88,7 +109,7 @@ export default function SportsScreen() {
       </View>
 
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollBody}>
-        {/* Featured Live Arena Hero */}
+        {/* Featured Live Matchday Hero */}
         <Pressable
           onPress={() => router.push(`/match/${featuredMatch.id}`)}
           style={[styles.featuredCard, { borderColor: colors.borderAccent }]}>
@@ -98,7 +119,7 @@ export default function SportsScreen() {
             contentFit="cover"
           />
           <LinearGradient
-            colors={['rgba(8,11,24,0.2)', 'rgba(8,11,24,0.65)', '#080B18']}
+            colors={['rgba(8,11,24,0.22)', 'rgba(8,11,24,0.72)', '#080B18']}
             style={StyleSheet.absoluteFill}
           />
           <View style={styles.featuredTop}>
@@ -108,49 +129,178 @@ export default function SportsScreen() {
             <Text style={styles.featuredComp}>{featuredMatch.competition}</Text>
           </View>
           <View style={styles.featuredBottom}>
-            <Text style={styles.featuredTeams}>
-              {featuredMatch.homeTeam.name} {featuredMatch.homeScore} - {featuredMatch.awayScore}{' '}
-              {featuredMatch.awayTeam.name}
-            </Text>
+            <View style={styles.featuredScoreRow}>
+              <TeamCrest
+                shortName={featuredMatch.homeTeam.shortName}
+                primaryColor={featuredMatch.homeTeam.primaryColor}
+                secondaryColor={featuredMatch.homeTeam.secondaryColor}
+                size={34}
+              />
+              <Text style={styles.featuredTeams} numberOfLines={1}>
+                {featuredMatch.homeTeam.shortName} {featuredMatch.homeScore} -{' '}
+                {featuredMatch.awayScore} {featuredMatch.awayTeam.shortName}
+              </Text>
+              <TeamCrest
+                shortName={featuredMatch.awayTeam.shortName}
+                primaryColor={featuredMatch.awayTeam.primaryColor}
+                secondaryColor={featuredMatch.awayTeam.secondaryColor}
+                size={34}
+              />
+            </View>
             <View style={styles.featuredActions}>
               <GradientButton
-                title="Watch Live Stream"
+                title="Watch Live"
                 compact
+                style={{ flex: 1 }}
                 onPress={() =>
-                  router.push({
-                    pathname: '/player',
-                    params: {
-                      type: 'channel',
-                      id: featuredMatch.licensedChannelId ?? 'ch_somsport_1',
-                    },
-                  })
+                  sportsChannel
+                    ? router.push({
+                        pathname: '/player',
+                        params: {
+                          type: 'channel',
+                          id: sportsChannel.id,
+                          title: sportsChannel.name,
+                          subtitle: `${featuredMatch.homeTeam.name} vs ${featuredMatch.awayTeam.name}`,
+                          streamUrl: sportsChannel.streamUrl,
+                        },
+                      })
+                    : router.push('/(tabs)/live')
                 }
               />
               <GradientButton
-                title="Match Center"
+                title="Lineups & Stats"
                 variant="secondary"
                 compact
+                style={{ flex: 1 }}
                 onPress={() => router.push(`/match/${featuredMatch.id}`)}
               />
             </View>
           </View>
         </Pressable>
 
-        {/* Status Filter Bar */}
+        {/* Football Clubs & Squads Directory */}
+        {selectedSport === 'Football' && (
+          <>
+            <SectionHeader
+              title="Clubs, Lineups & W/L Records"
+              badgeText={`${filteredClubs.length}`}
+            />
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.statusRow}>
+              {CLUB_FILTERS.map((region) => {
+                const active = clubRegion === region;
+                return (
+                  <Pressable
+                    key={region}
+                    onPress={() => setClubRegion(region)}
+                    style={[
+                      styles.statusChip,
+                      {
+                        backgroundColor: active
+                          ? 'rgba(124, 58, 237, 0.22)'
+                          : colors.surface,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.statusChipText,
+                        { color: active ? colors.primaryLight : colors.textSecondary },
+                      ]}>
+                      {region}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.clubsRail}>
+              {filteredClubs.map((club) => {
+                const st = club.seasonStats;
+                return (
+                  <Pressable
+                    key={club.id}
+                    onPress={() => router.push(`/team/${club.id}` as any)}
+                    style={({ pressed }) => [
+                      styles.clubTile,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                      pressed && { opacity: 0.9 },
+                    ]}>
+                    <View style={styles.clubTileTop}>
+                      <TeamCrest
+                        shortName={club.shortName}
+                        primaryColor={club.primaryColor}
+                        secondaryColor={club.secondaryColor}
+                        size={40}
+                      />
+                      <View style={styles.clubFormationTag}>
+                        <Text style={styles.clubFormationText}>
+                          {club.formation ?? '4-3-3'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.clubTileName, { color: colors.text }]} numberOfLines={1}>
+                      {club.name}
+                    </Text>
+                    <Text
+                      style={[styles.clubTileLeague, { color: colors.textSecondary }]}
+                      numberOfLines={1}>
+                      {club.league}
+                    </Text>
+                    {st ? (
+                      <Text style={styles.clubRecordLine}>
+                        <Text style={{ color: '#4ADE80' }}>{st.wins}W</Text>
+                        {' • '}
+                        <Text style={{ color: '#FBBF24' }}>{st.draws}D</Text>
+                        {' • '}
+                        <Text style={{ color: '#F87171' }}>{st.losses}L</Text>
+                      </Text>
+                    ) : null}
+                    <View style={styles.clubFormStrip}>
+                      {(club.form ?? []).map((f, idx) => (
+                        <View
+                          key={idx}
+                          style={[
+                            styles.formMiniDot,
+                            {
+                              backgroundColor:
+                                f === 'W' ? '#22C55E' : f === 'D' ? '#F59E0B' : '#EF4444',
+                            },
+                          ]}>
+                          <Text style={styles.formMiniChar}>{f}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </>
+        )}
+
+        {/* Matches Filter Chips */}
+        <SectionHeader title={`${selectedSport} Fixtures & Scores`} />
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.statusRow}>
-          {MATCH_FILTERS.map((st) => {
-            const active = statusFilter === st;
+          {MATCH_FILTERS.map((filter) => {
+            const active = statusFilter === filter;
             return (
               <Pressable
-                key={st}
-                onPress={() => setStatusFilter(st)}
+                key={filter}
+                onPress={() => setStatusFilter(filter)}
                 style={[
                   styles.statusChip,
                   {
-                    backgroundColor: active ? 'rgba(124, 58, 237, 0.22)' : colors.surface,
+                    backgroundColor: active
+                      ? 'rgba(124, 58, 237, 0.22)'
+                      : colors.surface,
                     borderColor: active ? colors.primary : colors.border,
                   },
                 ]}>
@@ -159,22 +309,21 @@ export default function SportsScreen() {
                     styles.statusChipText,
                     { color: active ? colors.primaryLight : colors.textSecondary },
                   ]}>
-                  {st}
+                  {filter}
                 </Text>
               </Pressable>
             );
           })}
         </ScrollView>
 
-        <SectionHeader title={`${selectedSport} Matches`} />
-
+        {/* Matches List */}
         <View style={styles.matchesList}>
           {matches.length === 0 ? (
             <EmptyState
-              iconName="trophy-outline"
-              title="No Matches Scheduled"
-              description={`No ${statusFilter.toLowerCase()} matches found for ${selectedSport}.`}
-              actionLabel="Show All Statuses"
+              iconName="football-outline"
+              title="No Matches Found"
+              description={`There are no ${statusFilter.toLowerCase()} ${selectedSport.toLowerCase()} fixtures right now.`}
+              actionLabel="Show All"
               onActionPress={() => setStatusFilter('All')}
             />
           ) : (
@@ -183,8 +332,8 @@ export default function SportsScreen() {
                 key={match.id}
                 match={match}
                 hasReminder={reminderMatchIds.includes(match.id)}
-                onToggleReminder={() => toggleMatchReminder(match.id)}
                 onPress={() => router.push(`/match/${match.id}`)}
+                onToggleReminder={() => toggleMatchReminder(match.id)}
               />
             ))
           )}
@@ -235,8 +384,8 @@ export default function SportsScreen() {
           ]}>
           <Ionicons name="shield-checkmark-outline" size={18} color={colors.primaryLight} />
           <Text style={[styles.noticeText, { color: colors.textSecondary }]}>
-            Live scores & statistics are separated from broadcast rights. Video playback is strictly
-            routed through licensed streaming channels and requires an internet connection.
+            Live scores, starting XIs, and club stats are separated from broadcast rights. Live
+            video playback streams strictly through configured Live TV channels over the internet.
           </Text>
         </View>
       </ScrollView>
@@ -253,9 +402,14 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   title: {
-    fontSize: 24,
-    fontWeight: '800',
+    fontSize: 23,
+    fontWeight: '900',
     letterSpacing: -0.3,
+  },
+  subtitle: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 2,
   },
   iconBtn: {
     width: 38,
@@ -285,7 +439,7 @@ const styles = StyleSheet.create({
   },
   featuredCard: {
     margin: 16,
-    height: 204,
+    height: 214,
     borderRadius: RADII.xl,
     overflow: 'hidden',
     borderWidth: 1,
@@ -313,12 +467,20 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   featuredBottom: {
+    gap: 12,
+  },
+  featuredScoreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 10,
   },
   featuredTeams: {
     color: '#FFFFFF',
-    fontSize: 19,
-    fontWeight: '800',
+    fontSize: 20,
+    fontWeight: '900',
+    flex: 1,
+    textAlign: 'center',
   },
   featuredActions: {
     flexDirection: 'row',
@@ -327,7 +489,7 @@ const styles = StyleSheet.create({
   statusRow: {
     paddingHorizontal: 16,
     gap: 8,
-    marginBottom: 14,
+    marginBottom: 12,
   },
   statusChip: {
     paddingHorizontal: 14,
@@ -337,7 +499,66 @@ const styles = StyleSheet.create({
   },
   statusChipText: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
+  },
+  clubsRail: {
+    paddingHorizontal: 16,
+    gap: 12,
+    marginBottom: 22,
+  },
+  clubTile: {
+    width: 158,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    padding: 12,
+    gap: 5,
+  },
+  clubTileTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  clubFormationTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: 'rgba(34, 197, 94, 0.16)',
+  },
+  clubFormationText: {
+    color: '#86EFAC',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  clubTileName: {
+    fontSize: 13,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  clubTileLeague: {
+    fontSize: 10.5,
+  },
+  clubRecordLine: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  clubFormStrip: {
+    flexDirection: 'row',
+    gap: 4,
+    marginTop: 2,
+  },
+  formMiniDot: {
+    width: 19,
+    height: 19,
+    borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formMiniChar: {
+    color: '#FFFFFF',
+    fontSize: 9.5,
+    fontWeight: '900',
   },
   matchesList: {
     paddingHorizontal: 16,
@@ -399,12 +620,12 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
     borderWidth: 1,
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 10,
   },
   noticeText: {
     flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 11.5,
+    lineHeight: 16,
   },
 });

@@ -4,6 +4,8 @@ import { useRouter } from 'expo-router';
 import React from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
+import { TeamCrest } from '@/src/components/TeamCrest';
+import { getTeamById } from '@/src/data/footballTeams';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
@@ -145,6 +147,48 @@ export default function ProfileScreen() {
             </View>
           </View>
           <Text style={[styles.email, { color: colors.textMuted }]}>{user.email}</Text>
+          {user.bio ? (
+            <Text style={[styles.bioText, { color: colors.textSecondary }]} numberOfLines={2}>
+              {user.bio}
+            </Text>
+          ) : null}
+
+          <View style={styles.profileQuickRow}>
+            <Pressable
+              onPress={() => router.push('/edit-profile')}
+              style={[
+                styles.editPillBtn,
+                { backgroundColor: 'rgba(124, 58, 237, 0.18)', borderColor: colors.primary },
+              ]}>
+              <Ionicons name="create-outline" size={14} color={colors.primaryLight} />
+              <Text style={[styles.editPillText, { color: colors.primaryLight }]}>
+                Edit Profile
+              </Text>
+            </Pressable>
+
+            {(() => {
+              const favClub = getTeamById(user.favoriteClubId);
+              if (!favClub) return null;
+              return (
+                <Pressable
+                  onPress={() => router.push(`/team/${favClub.id}` as any)}
+                  style={[
+                    styles.editPillBtn,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}>
+                  <TeamCrest
+                    shortName={favClub.shortName}
+                    primaryColor={favClub.primaryColor}
+                    secondaryColor={favClub.secondaryColor}
+                    size={18}
+                  />
+                  <Text style={[styles.editPillText, { color: colors.text }]} numberOfLines={1}>
+                    {favClub.name}
+                  </Text>
+                </Pressable>
+              );
+            })()}
+          </View>
 
           {/* Stats Strip */}
           <View style={[styles.statsRow, { borderColor: colors.border }]}>
@@ -289,6 +333,33 @@ const styles = StyleSheet.create({
   },
   email: {
     fontSize: 12,
+  },
+  bioText: {
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 17,
+    marginTop: 2,
+    maxWidth: 280,
+  },
+  profileQuickRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  editPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  editPillText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   statsRow: {
     flexDirection: 'row',

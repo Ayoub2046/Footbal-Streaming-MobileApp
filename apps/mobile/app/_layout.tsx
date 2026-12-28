@@ -53,6 +53,7 @@ function RootNavigator() {
         <Stack.Screen name="movie/[id]" />
         <Stack.Screen name="series/[id]" />
         <Stack.Screen name="match/[id]" />
+        <Stack.Screen name="team/[id]" />
         <Stack.Screen name="free-movies" />
         <Stack.Screen name="downloads" />
         <Stack.Screen name="search" options={{ animation: 'fade_from_bottom' }} />

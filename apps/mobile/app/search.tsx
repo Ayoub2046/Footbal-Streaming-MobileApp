@@ -8,9 +8,9 @@ import { MatchCard } from '@/src/components/MatchCard';
 import { PosterCard } from '@/src/components/PosterCard';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { TeamCrest } from '@/src/components/TeamCrest';
+import { ENRICHED_FOOTBALL_MATCHES, FOOTBALL_TEAMS } from '@/src/data/footballTeams';
 import {
   MOCK_MATCHES,
-  MOCK_TEAMS,
   POPULAR_SEARCH_TAGS,
 } from '@/src/data/mockData';
 import { useApp } from '@/src/state/AppContext';
@@ -72,7 +72,7 @@ export default function SearchScreen() {
           : [],
       matches:
         filter === 'All' || filter === 'Sports'
-          ? MOCK_MATCHES.filter(
+          ? [...ENRICHED_FOOTBALL_MATCHES, ...MOCK_MATCHES.filter((m) => m.sport !== 'Football')].filter(
               (m) =>
                 m.competition.toLowerCase().includes(q) ||
                 m.homeTeam.name.toLowerCase().includes(q) ||
@@ -82,11 +82,12 @@ export default function SearchScreen() {
           : [],
       teams:
         filter === 'All' || filter === 'Teams'
-          ? MOCK_TEAMS.filter(
+          ? FOOTBALL_TEAMS.filter(
               (t) =>
                 t.name.toLowerCase().includes(q) ||
                 t.league.toLowerCase().includes(q) ||
-                t.country.toLowerCase().includes(q)
+                t.country.toLowerCase().includes(q) ||
+                (t.startingXI ?? []).some((p) => p.name.toLowerCase().includes(q))
             )
           : [],
     };
@@ -101,10 +102,10 @@ export default function SearchScreen() {
 
   const suggestions = useMemo(() => {
     const pool = [
+      ...FOOTBALL_TEAMS.map((t) => t.name),
       ...allMovies.map((m) => m.title),
       ...seriesList.map((s) => s.title),
       ...liveChannels.map((c) => c.name),
-      ...MOCK_TEAMS.map((t) => t.name),
     ];
     if (!q) return pool.slice(0, 5);
     return pool.filter((item) => item.toLowerCase().includes(q)).slice(0, 4);
@@ -367,8 +368,9 @@ export default function SearchScreen() {
                 {results.teams.map((team) => {
                   const fav = isFavorite('team', team.id);
                   return (
-                    <View
+                    <Pressable
                       key={team.id}
+                      onPress={() => router.push(`/team/${team.id}` as any)}
                       style={[
                         styles.teamRow,
                         { backgroundColor: colors.surface, borderColor: colors.border },
@@ -384,7 +386,7 @@ export default function SearchScreen() {
                           {team.name}
                         </Text>
                         <Text style={[styles.teamMeta, { color: colors.textSecondary }]}>
-                          {team.league} • {team.country}
+                          {team.league} • {team.formation ?? '4-3-3'}
                         </Text>
                       </View>
                       <Pressable onPress={() => toggleFavorite('team', team.id)} hitSlop={8}>
@@ -394,7 +396,7 @@ export default function SearchScreen() {
                           color={fav ? colors.primaryLight : colors.textSecondary}
                         />
                       </Pressable>
-                    </View>
+                    </Pressable>
                   );
                 })}
               </View>

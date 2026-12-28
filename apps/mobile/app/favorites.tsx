@@ -7,7 +7,7 @@ import { EmptyState } from '@/src/components/EmptyState';
 import { PosterCard } from '@/src/components/PosterCard';
 import { ScreenWrapper } from '@/src/components/ScreenWrapper';
 import { TeamCrest } from '@/src/components/TeamCrest';
-import { MOCK_TEAMS } from '@/src/data/mockData';
+import { FOOTBALL_TEAMS } from '@/src/data/footballTeams';
 import { useApp } from '@/src/state/AppContext';
 import { useAppTheme } from '@/src/theme/ThemeContext';
 import { RADII } from '@/src/theme/tokens';
@@ -35,7 +35,7 @@ export default function FavoritesScreen() {
   const movies = allMovies.filter((m) => favoriteMovieIds.includes(m.id));
   const series = seriesList.filter((s) => favoriteSeriesIds.includes(s.id));
   const channels = liveChannels.filter((c) => favoriteChannelIds.includes(c.id));
-  const teams = MOCK_TEAMS.filter((t) => favoriteTeamIds.includes(t.id));
+  const teams = FOOTBALL_TEAMS.filter((t) => favoriteTeamIds.includes(t.id));
 
   const cardWidth = Math.floor((width - 44) / 2);
 
@@ -185,7 +185,8 @@ export default function FavoritesScreen() {
             />
           }
           renderItem={({ item }) => (
-            <View
+            <Pressable
+              onPress={() => router.push(`/team/${item.id}` as any)}
               style={[
                 styles.teamRow,
                 { backgroundColor: colors.surface, borderColor: colors.border },
@@ -199,13 +200,13 @@ export default function FavoritesScreen() {
               <View style={styles.teamInfo}>
                 <Text style={[styles.teamName, { color: colors.text }]}>{item.name}</Text>
                 <Text style={[styles.teamMeta, { color: colors.textSecondary }]}>
-                  {item.league} • {item.country}
+                  {item.league} • {item.formation ?? '4-3-3'}
                 </Text>
               </View>
               <Pressable onPress={() => toggleFavorite('team', item.id)} hitSlop={8}>
                 <Ionicons name="heart" size={21} color={colors.primaryLight} />
               </Pressable>
-            </View>
+            </Pressable>
           )}
         />
       )}

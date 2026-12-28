@@ -124,7 +124,14 @@ interface AppContextValue {
   ) => Promise<AuthActionResult>;
   refreshUserFromBackend: () => Promise<void>;
   logout: () => Promise<void>;
-  updateUserProfile: (patch: Partial<Pick<UserProfile, 'fullName' | 'username' | 'email'>>) => void;
+  updateUserProfile: (
+    patch: Partial<
+      Pick<
+        UserProfile,
+        'fullName' | 'username' | 'email' | 'phoneNumber' | 'country' | 'bio' | 'favoriteClubId' | 'avatarUrl'
+      >
+    >
+  ) => Promise<{ ok: boolean; error?: string }>;
   updateSettings: (patch: Partial<AppSettings>) => void;
   toggleFavorite: (type: FavoriteType, id: string) => void;
   isFavorite: (type: FavoriteType, id: string) => boolean;
@@ -179,6 +186,7 @@ function mapBackendUserToProfile(
       })
     : undefined;
 
+  const resolvedAvatarUrl = backendUser.avatarUrl ?? prev.avatarUrl;
   return {
     ...prev,
     id: backendUser.id,
@@ -187,6 +195,14 @@ function mapBackendUserToProfile(
     email: backendUser.email || prev.email,
     phoneNumber: backendUser.phoneNumber ?? prev.phoneNumber,
     phoneVerified: backendUser.phoneVerified ?? prev.phoneVerified,
+    avatarUrl: resolvedAvatarUrl ?? undefined,
+    avatar:
+      resolvedAvatarUrl && resolvedAvatarUrl.startsWith('http')
+        ? { uri: resolvedAvatarUrl }
+        : prev.avatar || MOCK_USER.avatar,
+    bio: backendUser.bio ?? prev.bio,
+    country: backendUser.countryCode || prev.country,
+    favoriteClubId: backendUser.favoriteClubId ?? prev.favoriteClubId,
     subscriptionTier: tier,
     subscriptionStatus,
     subscriptionExpiresAt: expiresLabel,
@@ -483,7 +499,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setUser((prev) => ({
             ...prev,
             ...cachedProfile,
-            avatar: MOCK_USER.avatar,
+            avatar:
+              cachedProfile.avatarUrl && cachedProfile.avatarUrl.startsWith('http')
+                ? { uri: cachedProfile.avatarUrl }
+                : MOCK_USER.avatar,
           }));
         }
         setIsAuthenticated(true);
@@ -701,16 +720,83 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateUserProfile = useCallback(
-    (patch: Partial<Pick<UserProfile, 'fullName' | 'username' | 'email'>>) => {
-      setUser((prev) => {
-        const next = { ...prev, ...patch };
-        if (isAuthenticated) {
-          void persistAuthenticatedSession(next);
-        }
-        return next;
+    async (
+      patch: Partial<
+        Pick<
+          UserProfile,
+          | 'fullName'
+          | 'username'
+          | 'email'
+          | 'phoneNumber'
+          | 'country'
+          | 'bio'
+          | 'favoriteClubId'
+          | 'avatarUrl'
+        >
+      >
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const normalizedAvatarUrl = patch.avatarUrl?.trim();
+      const applyLocal = (prev: UserProfile): UserProfile => ({
+        ...prev,
+        ...patch,
+        ...(patch.username
+          ? {
+              username: patch.username.trim().startsWith('@')
+                ? patch.username.trim()
+                : `@${patch.username.trim()}`,
+            }
+          : {}),
+        ...(patch.avatarUrl !== undefined
+          ? {
+              avatarUrl: normalizedAvatarUrl || undefined,
+              avatar:
+                normalizedAvatarUrl && normalizedAvatarUrl.startsWith('http')
+                  ? { uri: normalizedAvatarUrl }
+                  : MOCK_USER.avatar,
+            }
+          : {}),
       });
+
+      let localNext = applyLocal(user);
+      setUser((prev) => {
+        localNext = applyLocal(prev);
+        return localNext;
+      });
+      if (isAuthenticated) {
+        await persistAuthenticatedSession(localNext);
+      }
+
+      try {
+        const synced = await apiClient.updateProfile({
+          fullName: patch.fullName,
+          username: patch.username,
+          phoneNumber: patch.phoneNumber,
+          countryCode: patch.country,
+          bio: patch.bio,
+          favoriteClubId: patch.favoriteClubId,
+          avatarUrl: patch.avatarUrl,
+        });
+        let merged = mapBackendUserToProfile(synced, localNext);
+        setUser((prev) => {
+          merged = mapBackendUserToProfile(synced, { ...prev, ...localNext });
+          return merged;
+        });
+        if (isAuthenticated) {
+          await persistAuthenticatedSession(merged);
+        }
+        return { ok: true };
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          // Local update already saved; notify caller gracefully
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Unable to save profile right now.',
+        };
+      }
     },
-    [isAuthenticated]
+    [isAuthenticated, user]
   );
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {

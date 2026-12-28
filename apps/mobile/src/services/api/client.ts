@@ -98,6 +98,9 @@ export interface BackendUserProfile {
   email: string;
   phoneNumber?: string | null;
   phoneVerified?: boolean;
+  avatarUrl?: string | null;
+  bio?: string | null;
+  favoriteClubId?: string | null;
   role: string;
   countryCode: string;
   subscription?: {
@@ -106,6 +109,16 @@ export interface BackendUserProfile {
     status: string;
     expiresAt: string | null;
   };
+}
+
+export interface UpdateProfilePayload {
+  fullName?: string;
+  username?: string;
+  phoneNumber?: string;
+  countryCode?: string;
+  bio?: string;
+  favoriteClubId?: string;
+  avatarUrl?: string;
 }
 
 export interface AppBrandingConfig {
@@ -326,18 +339,27 @@ export class SomStreamApiClient {
   ): BackendUserProfile {
     const meta = sbUser?.user_metadata ?? {};
     const email = dbProfile?.email ?? sbUser?.email ?? '';
-    const fullName = dbProfile?.full_name ?? meta.full_name ?? email.split('@')[0] ?? 'SomStream Member';
+    const fullName =
+      meta.full_name ?? dbProfile?.full_name ?? email.split('@')[0] ?? 'SomStream Member';
+    const rawHandle =
+      meta.username ??
+      dbProfile?.username ??
+      `@${fullName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}`;
+    const username = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
     const planCode = dbSub?.subscription_plans?.code ?? 'free';
     const planName = dbSub?.subscription_plans?.name ?? 'Free Tier';
     return {
       id: dbProfile?.id ?? sbUser?.id ?? 'usr_live',
       fullName,
-      username: dbProfile?.username ?? `@${fullName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+      username,
       email,
-      phoneNumber: meta.phone_number ?? null,
+      phoneNumber: meta.phone_number ?? dbProfile?.phone_number ?? null,
       phoneVerified: Boolean(meta.phone_verified ?? true),
+      avatarUrl: meta.avatar_url ?? dbProfile?.avatar_url ?? null,
+      bio: meta.bio ?? null,
+      favoriteClubId: meta.favorite_club_id ?? null,
       role: 'customer',
-      countryCode: dbProfile?.country_code ?? 'SO',
+      countryCode: meta.country_code ?? dbProfile?.country_code ?? 'SO',
       subscription: {
         planCode,
         planName,
@@ -652,6 +674,82 @@ export class SomStreamApiClient {
         }
       }
       throw err;
+    }
+  }
+
+  async updateProfile(patch: UpdateProfilePayload): Promise<BackendUserProfile> {
+    try {
+      return await this.request<BackendUserProfile>(API_ENDPOINTS.currentUser, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+    } catch (err) {
+      if (!isHostUnreachableError(err)) throw err;
+
+      // Direct Live Supabase Profile Sync (Auth user_metadata + profiles table)
+      let token = await getSecureToken();
+      if (!token) {
+        const refreshed = await this.refreshTokens();
+        if (refreshed) token = await getSecureToken();
+      }
+      if (!token) {
+        throw new HttpStatusError('Please sign in again to update your profile.', 401);
+      }
+
+      const metaUpdate: Record<string, unknown> = {};
+      if (patch.fullName !== undefined) metaUpdate.full_name = patch.fullName.trim();
+      if (patch.username !== undefined) {
+        const cleanUser = patch.username.trim();
+        metaUpdate.username = cleanUser.startsWith('@') ? cleanUser : `@${cleanUser}`;
+      }
+      if (patch.phoneNumber !== undefined) metaUpdate.phone_number = patch.phoneNumber.trim();
+      if (patch.countryCode !== undefined) metaUpdate.country_code = patch.countryCode.trim();
+      if (patch.bio !== undefined) metaUpdate.bio = patch.bio.trim();
+      if (patch.favoriteClubId !== undefined) metaUpdate.favorite_club_id = patch.favoriteClubId;
+      if (patch.avatarUrl !== undefined) metaUpdate.avatar_url = patch.avatarUrl.trim();
+
+      let updatedSbUser: any;
+      try {
+        updatedSbUser = await this.supabaseFetch<any>('/auth/v1/user', {
+          method: 'PUT',
+          accessToken: token,
+          body: JSON.stringify({ data: metaUpdate }),
+        });
+      } catch (updateErr) {
+        if (isAuthInvalidError(updateErr)) {
+          const refreshed = await this.refreshTokens();
+          const freshToken = refreshed ? await getSecureToken() : null;
+          if (!freshToken) throw updateErr;
+          token = freshToken;
+          updatedSbUser = await this.supabaseFetch<any>('/auth/v1/user', {
+            method: 'PUT',
+            accessToken: token,
+            body: JSON.stringify({ data: metaUpdate }),
+          });
+        } else {
+          throw updateErr;
+        }
+      }
+
+      const dbPatch: Record<string, unknown> = {};
+      if (patch.fullName !== undefined) dbPatch.full_name = patch.fullName.trim();
+      if (patch.countryCode !== undefined) dbPatch.country_code = patch.countryCode.trim();
+      if (patch.avatarUrl !== undefined) dbPatch.avatar_url = patch.avatarUrl.trim();
+
+      if (Object.keys(dbPatch).length > 0 && updatedSbUser?.id) {
+        await this.supabaseFetch(
+          `/rest/v1/profiles?auth_user_id=eq.${encodeURIComponent(updatedSbUser.id)}`,
+          {
+            method: 'PATCH',
+            accessToken: token,
+            body: JSON.stringify(dbPatch),
+          }
+        ).catch(() => {
+          // Auth metadata already succeeded; ignore optional RLS/column mismatch
+        });
+      }
+
+      return this.buildProfileFromSupabaseUser(updatedSbUser);
     }
   }
 
