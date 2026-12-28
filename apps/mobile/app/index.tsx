@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -15,16 +15,31 @@ import { useAppTheme } from '@/src/theme/ThemeContext';
 
 export default function SplashScreenRoute() {
   const router = useRouter();
-  const { hasSeenOnboarding, isAuthenticated, copy } = useApp();
+  const { authHydrated, hasSeenOnboarding, isAuthenticated, copy } = useApp();
   const { colors } = useAppTheme();
+
+  const [splashReady, setSplashReady] = useState(false);
+  const hasNavigatedRef = useRef(false);
 
   const scale = useSharedValue(0.86);
   const opacity = useSharedValue(0);
   const glowScale = useSharedValue(1);
 
+  const navigateNext = useCallback(() => {
+    if (hasNavigatedRef.current) return;
+    hasNavigatedRef.current = true;
+    if (isAuthenticated) {
+      router.replace('/(tabs)');
+    } else if (!hasSeenOnboarding) {
+      router.replace('/onboarding');
+    } else {
+      router.replace('/welcome');
+    }
+  }, [hasSeenOnboarding, isAuthenticated, router]);
+
   useEffect(() => {
-    opacity.value = withTiming(1, { duration: 650 });
-    scale.value = withTiming(1, { duration: 750 });
+    opacity.value = withTiming(1, { duration: 600 });
+    scale.value = withTiming(1, { duration: 700 });
     glowScale.value = withRepeat(
       withSequence(
         withTiming(1.16, { duration: 950 }),
@@ -35,17 +50,16 @@ export default function SplashScreenRoute() {
     );
 
     const timer = setTimeout(() => {
-      if (isAuthenticated) {
-        router.replace('/(tabs)');
-      } else if (!hasSeenOnboarding) {
-        router.replace('/onboarding');
-      } else {
-        router.replace('/welcome');
-      }
-    }, 1500);
+      setSplashReady(true);
+    }, 950);
 
     return () => clearTimeout(timer);
-  }, [glowScale, hasSeenOnboarding, isAuthenticated, opacity, router, scale]);
+  }, [glowScale, opacity, scale]);
+
+  useEffect(() => {
+    if (!authHydrated || !splashReady) return;
+    navigateNext();
+  }, [authHydrated, splashReady, navigateNext]);
 
   const logoAnimStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -57,9 +71,8 @@ export default function SplashScreenRoute() {
   }));
 
   const skipNow = () => {
-    if (isAuthenticated) router.replace('/(tabs)');
-    else if (!hasSeenOnboarding) router.replace('/onboarding');
-    else router.replace('/welcome');
+    if (!authHydrated) return;
+    navigateNext();
   };
 
   return (

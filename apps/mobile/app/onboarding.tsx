@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   NativeScrollEvent,
@@ -63,8 +63,14 @@ const SLIDES: OnboardingSlide[] = [
 export default function OnboardingScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const { completeOnboarding } = useApp();
+  const { authHydrated, isAuthenticated, completeOnboarding } = useApp();
   const { colors } = useAppTheme();
+
+  useEffect(() => {
+    if (authHydrated && isAuthenticated) {
+      router.replace('/(tabs)');
+    }
+  }, [authHydrated, isAuthenticated, router]);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<FlatList<OnboardingSlide>>(null);

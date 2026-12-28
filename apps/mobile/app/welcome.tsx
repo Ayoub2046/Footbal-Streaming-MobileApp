@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { GradientButton } from '@/src/components/GradientButton';
@@ -13,8 +13,14 @@ import { useAppTheme } from '@/src/theme/ThemeContext';
 
 export default function WelcomeScreen() {
   const router = useRouter();
-  const { copy, signIn, appBranding } = useApp();
+  const { authHydrated, isAuthenticated, copy, signIn, appBranding } = useApp();
   const { colors } = useAppTheme();
+
+  useEffect(() => {
+    if (authHydrated && isAuthenticated) {
+      router.replace('/(tabs)');
+    }
+  }, [authHydrated, isAuthenticated, router]);
 
   const handleQuickPreview = async () => {
     if (!__DEV__) return;

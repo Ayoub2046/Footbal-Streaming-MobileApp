@@ -27,8 +27,10 @@ import {
   startNativeOfflineDownload,
 } from '../services/downloads/offlineStorage';
 import {
+  getRefreshToken,
   getSecureToken,
   loadAppPreference,
+  removeAppPreference,
   saveAppPreference,
   saveSecureToken,
 } from '../services/storage/secureStorage';
@@ -82,6 +84,7 @@ export interface AuthActionResult {
 }
 
 interface AppContextValue {
+  authHydrated: boolean;
   isAuthenticated: boolean;
   backendConnected: boolean;
   hasSeenOnboarding: boolean;
@@ -319,7 +322,33 @@ function isNetworkFailure(error: unknown): boolean {
   );
 }
 
+const AUTH_SESSION_PREF_KEY = 'auth_session_active_v1';
+const AUTH_PROFILE_PREF_KEY = 'auth_user_profile_v1';
+
+type CachedUserProfile = Omit<UserProfile, 'avatar'>;
+
+function serializeUserProfile(profile: UserProfile): CachedUserProfile {
+  const { avatar: _avatar, ...rest } = profile;
+  return rest;
+}
+
+async function persistAuthenticatedSession(profile: UserProfile): Promise<void> {
+  await Promise.all([
+    saveAppPreference(AUTH_SESSION_PREF_KEY, true),
+    saveAppPreference(AUTH_PROFILE_PREF_KEY, serializeUserProfile(profile)),
+    saveAppPreference('onboarded', true),
+  ]);
+}
+
+async function clearPersistedSession(): Promise<void> {
+  await Promise.all([
+    removeAppPreference(AUTH_SESSION_PREF_KEY),
+    removeAppPreference(AUTH_PROFILE_PREF_KEY),
+  ]);
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [authHydrated, setAuthHydrated] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [backendConnected, setBackendConnected] = useState(false);
   const [hasSeenOnboarding, setHasSeenOnboarding] = useState(false);
@@ -382,51 +411,103 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshUserFromBackend = useCallback(async () => {
     try {
       const me = await apiClient.fetchMe();
-      setUser((prev) => mapBackendUserToProfile(me, prev));
+      setUser((prev) => {
+        const next = mapBackendUserToProfile(me, prev);
+        void persistAuthenticatedSession(next);
+        return next;
+      });
       setBackendConnected(true);
       setIsAuthenticated(true);
+      setHasSeenOnboarding(true);
     } catch {
-      const refreshed = await apiClient.refreshTokens();
-      if (refreshed) {
+      const refreshStatus = await apiClient.refreshTokensDetailed();
+      if (refreshStatus === 'refreshed') {
         try {
           const me = await apiClient.fetchMe();
-          setUser((prev) => mapBackendUserToProfile(me, prev));
+          setUser((prev) => {
+            const next = mapBackendUserToProfile(me, prev);
+            void persistAuthenticatedSession(next);
+            return next;
+          });
           setBackendConnected(true);
           setIsAuthenticated(true);
+          setHasSeenOnboarding(true);
         } catch {
-          // Leave existing state intact if offline
+          // Keep locally restored session intact while offline or on transient server error
         }
       }
+      // Never force-logout the user on startup due to offline / network failure;
+      // the user stays logged in until they explicitly tap Logout.
     }
   }, []);
 
   useEffect(() => {
     let active = true;
     (async () => {
-      const savedSettings = await loadAppPreference<AppSettings>('settings', DEFAULT_SETTINGS);
-      if (active) setSettings(savedSettings);
+      const [
+        savedSettings,
+        onboarded,
+        savedDownloads,
+        savedSessionActive,
+        cachedProfile,
+        token,
+        refreshToken,
+      ] = await Promise.all([
+        loadAppPreference<AppSettings>('settings', DEFAULT_SETTINGS),
+        loadAppPreference<boolean>('onboarded', false),
+        loadAppPreference<DownloadItem[] | null>('downloads_v1', null),
+        loadAppPreference<boolean>(AUTH_SESSION_PREF_KEY, false),
+        loadAppPreference<CachedUserProfile | null>(AUTH_PROFILE_PREF_KEY, null),
+        getSecureToken(),
+        getRefreshToken(),
+      ]);
 
-      const onboarded = await loadAppPreference<boolean>('onboarded', false);
-      if (active) setHasSeenOnboarding(onboarded);
+      if (!active) return;
 
-      const savedDownloads = await loadAppPreference<DownloadItem[] | null>('downloads_v1', null);
-      if (active && Array.isArray(savedDownloads)) {
+      setSettings(savedSettings);
+      if (Array.isArray(savedDownloads)) {
         setDownloads(savedDownloads);
       }
       hydratedDownloadsRef.current = true;
 
-      const freeMb = await getDeviceFreeStorageMb();
-      if (active && freeMb !== null) {
-        setDeviceFreeStorageMb(freeMb);
+      const hasRealToken = Boolean(
+        (token && !token.startsWith('mock_')) ||
+          (refreshToken && !refreshToken.startsWith('mock_'))
+      );
+      const hasDevToken = Boolean(__DEV__ && token?.startsWith('mock_'));
+      const shouldRestoreSession =
+        hasRealToken || hasDevToken || (savedSessionActive && Boolean(cachedProfile?.email));
+
+      if (shouldRestoreSession) {
+        if (cachedProfile) {
+          setUser((prev) => ({
+            ...prev,
+            ...cachedProfile,
+            avatar: MOCK_USER.avatar,
+          }));
+        }
+        setIsAuthenticated(true);
+        setHasSeenOnboarding(true);
+      } else {
+        setHasSeenOnboarding(onboarded);
       }
 
-      const token = await getSecureToken();
-      if (active && token && !token.startsWith('mock_')) {
-        await refreshUserFromBackend();
+      // Unblock Splash Screen immediately once local session state is known
+      setAuthHydrated(true);
+
+      // Run storage check, silent token/profile sync, and catalog refresh in the background
+      getDeviceFreeStorageMb()
+        .then((freeMb) => {
+          if (active && freeMb !== null) {
+            setDeviceFreeStorageMb(freeMb);
+          }
+        })
+        .catch(() => {});
+
+      if (hasRealToken) {
+        void refreshUserFromBackend();
       }
-      if (active) {
-        await refreshCatalog();
-      }
+      void refreshCatalog();
     })();
     return () => {
       active = false;
@@ -478,7 +559,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimmedEmail = email.trim();
       try {
         const res = await apiClient.login(trimmedEmail, password);
-        setUser((prev) => mapBackendUserToProfile(res.user, prev));
+        let nextProfile = mapBackendUserToProfile(res.user, MOCK_USER);
+        setUser((prev) => {
+          nextProfile = mapBackendUserToProfile(res.user, prev);
+          return nextProfile;
+        });
+        await persistAuthenticatedSession(nextProfile);
+        setHasSeenOnboarding(true);
         setIsAuthenticated(true);
         setBackendConnected(true);
         return { ok: true };
@@ -486,10 +573,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // Only allow offline dev fallback in __DEV__ when backend is unreachable
         if (__DEV__ && isNetworkFailure(err)) {
           await saveSecureToken('mock_dev_session_token');
-          setUser((prev) => ({
-            ...prev,
-            email: trimmedEmail || prev.email,
-          }));
+          let nextProfile: UserProfile = {
+            ...MOCK_USER,
+            email: trimmedEmail || MOCK_USER.email,
+          };
+          setUser((prev) => {
+            nextProfile = {
+              ...prev,
+              email: trimmedEmail || prev.email,
+            };
+            return nextProfile;
+          });
+          await persistAuthenticatedSession(nextProfile);
+          setHasSeenOnboarding(true);
           setIsAuthenticated(true);
           setBackendConnected(false);
           return { ok: true };
@@ -516,9 +612,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const cleanPhone = phoneNumber.trim();
       try {
         const res = await apiClient.register(cleanName, cleanEmail, cleanPhone, password);
-        setUser((prev) => mapBackendUserToProfile(res.user, prev));
+        let nextProfile = mapBackendUserToProfile(res.user, MOCK_USER);
+        setUser((prev) => {
+          nextProfile = mapBackendUserToProfile(res.user, prev);
+          return nextProfile;
+        });
         setBackendConnected(true);
         if (!res.requiresPhoneVerification && res.accessToken) {
+          await persistAuthenticatedSession(nextProfile);
+          setHasSeenOnboarding(true);
           setIsAuthenticated(true);
         }
         return {
@@ -570,7 +672,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ): Promise<AuthActionResult> => {
       try {
         const res = await apiClient.verifyPhoneOtp(phoneNumber, otpCode, password);
-        setUser((prev) => mapBackendUserToProfile(res.user, prev));
+        let nextProfile = mapBackendUserToProfile(res.user, MOCK_USER);
+        setUser((prev) => {
+          nextProfile = mapBackendUserToProfile(res.user, prev);
+          return nextProfile;
+        });
+        await persistAuthenticatedSession(nextProfile);
+        setHasSeenOnboarding(true);
         setIsAuthenticated(true);
         setBackendConnected(true);
         return { ok: true };
@@ -587,15 +695,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     await apiClient.logout();
+    await clearPersistedSession();
     setIsAuthenticated(false);
     setBackendConnected(false);
   }, []);
 
   const updateUserProfile = useCallback(
     (patch: Partial<Pick<UserProfile, 'fullName' | 'username' | 'email'>>) => {
-      setUser((prev) => ({ ...prev, ...patch }));
+      setUser((prev) => {
+        const next = { ...prev, ...patch };
+        if (isAuthenticated) {
+          void persistAuthenticatedSession(next);
+        }
+        return next;
+      });
     },
-    []
+    [isAuthenticated]
   );
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
@@ -988,6 +1103,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AppContextValue>(
     () => ({
+      authHydrated,
       isAuthenticated,
       backendConnected,
       hasSeenOnboarding,
@@ -1042,6 +1158,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [
       addRecentSearch,
       appBranding,
+      authHydrated,
       availableStorageMb,
       backendConnected,
       cancelDownload,

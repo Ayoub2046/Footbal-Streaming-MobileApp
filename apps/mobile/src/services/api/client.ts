@@ -207,8 +207,35 @@ export interface EvcPaymentRecordDto {
   createdAt: string;
 }
 
+class HttpStatusError extends Error {
+  public readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'HttpStatusError';
+    this.status = status;
+  }
+}
+
+export function isAuthInvalidError(err: unknown): boolean {
+  if (err instanceof HttpStatusError && (err.status === 401 || err.status === 403)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('invalid_grant') ||
+    msg.includes('refresh_token_not_found') ||
+    msg.includes('invalid refresh token') ||
+    msg.includes('jwt expired') ||
+    msg.includes('invalid jwt') ||
+    msg.includes('session_not_found') ||
+    msg.includes('user_not_found')
+  );
+}
+
 export class SomStreamApiClient {
   public readonly baseUrl: string;
+  private refreshInFlight: Promise<'refreshed' | 'invalid' | 'offline'> | null = null;
 
   constructor(baseUrl = resolveDefaultApiUrl()) {
     this.baseUrl = baseUrl;
@@ -248,7 +275,7 @@ export class SomStreamApiClient {
           parsed?.msg ||
           parsed?.message ||
           `Supabase error (HTTP ${response.status})`;
-        throw new Error(String(msg));
+        throw new HttpStatusError(String(msg), response.status);
       }
       return parsed as T;
     } finally {
@@ -283,7 +310,7 @@ export class SomStreamApiClient {
             ? parsed.message.join('. ')
             : String(parsed.message)
           : `Request failed (HTTP ${response.status})`;
-        throw new Error(msg);
+        throw new HttpStatusError(msg, response.status);
       }
 
       return parsed as T;
@@ -506,62 +533,125 @@ export class SomStreamApiClient {
     await deleteRefreshToken();
   }
 
-  async refreshTokens(): Promise<boolean> {
-    const refreshToken = await getRefreshToken();
-    if (!refreshToken) return false;
-    try {
-      const data = await this.request<{ accessToken: string; refreshToken: string }>(
-        API_ENDPOINTS.refresh,
-        {
-          method: 'POST',
-          skipAuth: true,
-          body: JSON.stringify({ refreshToken }),
-        }
-      );
-      await saveSecureToken(data.accessToken);
-      await saveRefreshToken(data.refreshToken);
-      return true;
-    } catch (err) {
-      if (!isHostUnreachableError(err)) return false;
-      try {
-        const res = await this.supabaseFetch<any>('/auth/v1/token?grant_type=refresh_token', {
-          method: 'POST',
-          body: JSON.stringify({ refresh_token: refreshToken }),
-        });
-        if (res?.access_token) {
-          await saveSecureToken(res.access_token);
-          if (res.refresh_token) await saveRefreshToken(res.refresh_token);
-          return true;
-        }
-      } catch {
-        return false;
-      }
-      return false;
+  async refreshTokensDetailed(): Promise<'refreshed' | 'invalid' | 'offline'> {
+    if (this.refreshInFlight) {
+      return this.refreshInFlight;
     }
+
+    const runner = (async (): Promise<'refreshed' | 'invalid' | 'offline'> => {
+      const refreshToken = await getRefreshToken();
+      if (!refreshToken) return 'invalid';
+
+      try {
+        const data = await this.request<{ accessToken: string; refreshToken: string }>(
+          API_ENDPOINTS.refresh,
+          {
+            method: 'POST',
+            skipAuth: true,
+            body: JSON.stringify({ refreshToken }),
+          }
+        );
+        await saveSecureToken(data.accessToken);
+        if (data.refreshToken) await saveRefreshToken(data.refreshToken);
+        return 'refreshed';
+      } catch (err) {
+        if (!isHostUnreachableError(err)) {
+          return isAuthInvalidError(err) ? 'invalid' : 'offline';
+        }
+        try {
+          const res = await this.supabaseFetch<any>('/auth/v1/token?grant_type=refresh_token', {
+            method: 'POST',
+            body: JSON.stringify({ refresh_token: refreshToken }),
+          });
+          if (res?.access_token) {
+            await saveSecureToken(res.access_token);
+            if (res.refresh_token) await saveRefreshToken(res.refresh_token);
+            return 'refreshed';
+          }
+          return 'invalid';
+        } catch (sbErr) {
+          if (isHostUnreachableError(sbErr)) return 'offline';
+          return isAuthInvalidError(sbErr) ? 'invalid' : 'offline';
+        }
+      }
+    })();
+
+    this.refreshInFlight = runner;
+    try {
+      return await runner;
+    } finally {
+      this.refreshInFlight = null;
+    }
+  }
+
+  async refreshTokens(): Promise<boolean> {
+    return (await this.refreshTokensDetailed()) === 'refreshed';
+  }
+
+  private async fetchMeDirectSupabase(): Promise<BackendUserProfile> {
+    let token = await getSecureToken();
+    if (!token) {
+      const refreshed = await this.refreshTokens();
+      if (refreshed) {
+        token = await getSecureToken();
+      }
+    }
+    if (!token) {
+      throw new HttpStatusError('Not authenticated.', 401);
+    }
+
+    let sbUser: any;
+    try {
+      sbUser = await this.supabaseFetch<any>('/auth/v1/user', { accessToken: token });
+    } catch (err) {
+      if (isAuthInvalidError(err)) {
+        const refreshed = await this.refreshTokens();
+        if (refreshed) {
+          const freshToken = await getSecureToken();
+          if (freshToken) {
+            token = freshToken;
+            sbUser = await this.supabaseFetch<any>('/auth/v1/user', { accessToken: token });
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    const profRows = await this.supabaseFetch<any[]>(
+      `/rest/v1/profiles?auth_user_id=eq.${encodeURIComponent(sbUser.id)}&select=*`,
+      { accessToken: token }
+    ).catch(() => []);
+    const dbProf = profRows?.[0] ?? null;
+    let dbSub: any = null;
+    if (dbProf?.id) {
+      const subRows = await this.supabaseFetch<any[]>(
+        `/rest/v1/subscriptions?profile_id=eq.${encodeURIComponent(dbProf.id)}&select=*,subscription_plans(code,name)&order=created_at.desc&limit=1`,
+        { accessToken: token }
+      ).catch(() => []);
+      dbSub = subRows?.[0] ?? null;
+    }
+    return this.buildProfileFromSupabaseUser(sbUser, dbProf, dbSub);
   }
 
   async fetchMe() {
     try {
       return await this.request<BackendUserProfile>(API_ENDPOINTS.currentUser);
     } catch (err) {
-      if (!isHostUnreachableError(err)) throw err;
-      const token = await getSecureToken();
-      if (!token) throw new Error('Not authenticated.');
-      const sbUser = await this.supabaseFetch<any>('/auth/v1/user', { accessToken: token });
-      const profRows = await this.supabaseFetch<any[]>(
-        `/rest/v1/profiles?auth_user_id=eq.${encodeURIComponent(sbUser.id)}&select=*`,
-        { accessToken: token }
-      ).catch(() => []);
-      const dbProf = profRows?.[0] ?? null;
-      let dbSub: any = null;
-      if (dbProf?.id) {
-        const subRows = await this.supabaseFetch<any[]>(
-          `/rest/v1/subscriptions?profile_id=eq.${encodeURIComponent(dbProf.id)}&select=*,subscription_plans(code,name)&order=created_at.desc&limit=1`,
-          { accessToken: token }
-        ).catch(() => []);
-        dbSub = subRows?.[0] ?? null;
+      if (isHostUnreachableError(err)) {
+        return this.fetchMeDirectSupabase();
       }
-      return this.buildProfileFromSupabaseUser(sbUser, dbProf, dbSub);
+      if (isAuthInvalidError(err)) {
+        const refreshed = await this.refreshTokens();
+        if (refreshed) {
+          return this.request<BackendUserProfile>(API_ENDPOINTS.currentUser);
+        }
+      }
+      throw err;
     }
   }
 
